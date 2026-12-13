@@ -1,0 +1,113 @@
+/* The browser stream reader for /api/agent, with a mocked fetch. */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { streamAgentReply } from "../../src/lib/planning/agent-client";
+
+const ids = {
+  eventId: "00000000-0000-4000-8000-000000000001",
+  clientMessageId: "00000000-0000-4000-8000-000000000002",
+  assistantClientId: "00000000-0000-4000-8000-000000000003",
+};
+
+function ndjson(lines: unknown[], { chunk = 5, failAfter }: { chunk?: number; failAfter?: number } = {}): Response {
+  const bytes = new TextEncoder().encode(lines.map((l) => `${JSON.stringify(l)}\n`).join(""));
+  let i = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) {
+      if (failAfter !== undefined && i >= failAfter) return c.error(new TypeError("network"));
+      if (i >= bytes.length) return c.close();
+      c.enqueue(bytes.slice(i, i + chunk));
+      i += chunk;
+    },
+  });
+  return new Response(body, { status: 200, headers: { "content-type": "application/x-ndjson; charset=utf-8" } });
+}
+
+test("deltas arrive progressively and the final event is returned", async () => {
+  const deltas: string[] = [];
+  let started = false;
+  let sentBody: Record<string, unknown> = {};
+  const res = await streamAgentReply({
+    ...ids,
+    message: "Hello",
+    signal: new AbortController().signal,
+    onStart: () => (started = true),
+    onDelta: (t) => deltas.push(t),
+    fetchImpl: (async (_url: string, init: RequestInit) => {
+      sentBody = JSON.parse(String(init.body));
+      return ndjson([
+        { type: "start", turnId: "t1" },
+        { type: "delta", text: "That gives us " },
+        { type: "delta", text: "a good start." },
+        { type: "done", messageId: "m1", clientId: ids.assistantClientId, event: null, tasks: null, memorySaved: true },
+      ]);
+    }) as typeof fetch,
+  });
+  assert.equal(started, true);
+  assert.equal(deltas.join(""), "That gives us a good start.");
+  assert.equal(res.type, "done");
+  // Only ids and the message are sent — no instructions, history or owner.
+  assert.deepEqual(Object.keys(sentBody).sort(), ["assistantClientId", "clientMessageId", "eventId", "message"]);
+});
+
+test("a JSON error response is passed through", async () => {
+  const res = await streamAgentReply({
+    ...ids,
+    message: "Hi",
+    signal: new AbortController().signal,
+    onDelta: () => {},
+    fetchImpl: (async () =>
+      new Response(JSON.stringify({ type: "error", code: "rate_limited", message: "Wait", retryable: true }), {
+        status: 429,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch,
+  });
+  assert.deepEqual(res, { type: "error", code: "rate_limited", message: "Wait", retryable: true });
+});
+
+test("a dropped connection mid-stream is a retryable network error marked partial", async () => {
+  const res = await streamAgentReply({
+    ...ids,
+    message: "Hi",
+    signal: new AbortController().signal,
+    onDelta: () => {},
+    fetchImpl: (async () => ndjson([{ type: "start", turnId: "t" }, { type: "delta", text: "Partial answer here" }], { chunk: 8, failAfter: 40 })) as unknown as typeof fetch,
+  });
+  assert.equal(res.type, "error");
+  assert.equal(res.type === "error" && res.code, "network");
+  assert.equal(res.type === "error" && res.retryable, true);
+});
+
+test("Stop (abort) resolves as cancelled, never throws", async () => {
+  const ac = new AbortController();
+  const res = await streamAgentReply({
+    ...ids,
+    message: "Hi",
+    signal: ac.signal,
+    onDelta: () => ac.abort(),
+    fetchImpl: (async (_u: string, init: RequestInit) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode(`${JSON.stringify({ type: "delta", text: "x" })}\n`));
+          init.signal?.addEventListener("abort", () => c.error(new DOMException("aborted", "AbortError")));
+        },
+      });
+      return new Response(body, { headers: { "content-type": "application/x-ndjson" } });
+    }) as typeof fetch,
+  });
+  assert.equal(res.type === "error" && res.code, "cancelled");
+});
+
+test("fetch failure is a friendly network error", async () => {
+  const res = await streamAgentReply({
+    ...ids,
+    message: "Hi",
+    signal: new AbortController().signal,
+    onDelta: () => {},
+    fetchImpl: (async () => {
+      throw new TypeError("Failed to fetch");
+    }) as typeof fetch,
+  });
+  assert.equal(res.type === "error" && res.code, "network");
+});
