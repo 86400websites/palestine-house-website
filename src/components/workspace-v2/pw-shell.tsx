@@ -18,7 +18,7 @@ import { WORKSPACE_CHROME } from "@/lib/workspace-v2/spec";
    until it is opened: the ~363-entry index is fetched by a server action on
    first open, never shipped with the page. */
 
-export function PwShell({ children }: { children: React.ReactNode }) {
+export function PwShell({ children, plannerLabel }: { children: React.ReactNode; plannerLabel?: string }) {
   return (
     <div className="pw-root">
       <PwToastProvider>
@@ -26,7 +26,7 @@ export function PwShell({ children }: { children: React.ReactNode }) {
           <a className="pw-skip-link" href="#pw-main">
             {WORKSPACE_CHROME.skipLink}
           </a>
-          <PwHeader />
+          <PwHeader plannerLabel={plannerLabel} />
           <main id="pw-main" className="pw-main">
             {children}
           </main>

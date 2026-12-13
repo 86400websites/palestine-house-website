@@ -4,6 +4,7 @@ import { getPlatformPages } from "@/lib/workspace-v2/content";
 import { PwHero } from "@/components/workspace-v2/pw-hero";
 import { PwJourneyCards } from "@/components/workspace-v2/pw-journey-cards";
 import { PwPendingState } from "@/components/workspace-v2/pw-pending-state";
+import { PeDashboardSection } from "@/components/planning/pe-dashboard-section";
 
 /* /dashboard — the Overview landing (PP2 2h).
 
@@ -12,7 +13,8 @@ import { PwPendingState } from "@/components/workspace-v2/pw-pending-state";
    outbound email, so /dashboard must keep resolving (ROADMAP Stage 4).
 
    Three states, all decided server-side:
-     - approved: the Overview hero + the four journey cards;
+     - approved: the Overview hero + the Event Planning Assistant section
+       (EP1) + the four journey cards;
      - declined: the access-not-offered notice with its /contact route out;
      - pending:  the pending-access notice.
    Approval is read live, so an admin's approval unlocks on the next navigation
@@ -32,6 +34,7 @@ export default async function DashboardPage() {
   return (
     <>
       <PwHero page="about" />
+      <PeDashboardSection />
       <section className="pw-about-section">
         <div className="pw-container">
           <PwJourneyCards

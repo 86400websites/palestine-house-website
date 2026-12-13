@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { PwShell } from "@/components/workspace-v2/pw-shell";
+import { getMyProfile } from "@/lib/auth/profile";
+import { getAiAvailability } from "@/lib/planning/queries";
 
 /* Workspace v2 route group (PP2, Stage 4).
 
@@ -39,5 +41,10 @@ export default async function PlatformLayout({
     redirect("/login?next=/dashboard");
   }
 
-  return <PwShell>{children}</PwShell>;
+  const profile = await getMyProfile();
+  const plannerLabel = profile?.is_approved
+    ? (await getAiAvailability()).available ? "AI Event Planner" : "Event Planner"
+    : undefined;
+
+  return <PwShell plannerLabel={plannerLabel}>{children}</PwShell>;
 }

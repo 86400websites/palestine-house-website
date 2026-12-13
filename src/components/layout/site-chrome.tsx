@@ -31,6 +31,8 @@ const GATED_PREFIXES = [
   "/program",
   "/support",
   "/account",
+  /* EP1 — the private event-planning workspace (My Events). */
+  "/my-events",
   // admin
   "/admin",
 ];
