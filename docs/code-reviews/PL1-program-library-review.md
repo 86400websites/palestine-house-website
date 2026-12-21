@@ -222,3 +222,115 @@ All three findings were checked against the code and accepted. None was Blocking
 - **Finding 2 (Low) — fixed.** New migration `0038_program_library_upload_path` (0037 is applied on TEST and was not edited): `admin_get_program_library_upload(uuid)` returns a pending upload's reserved path, role and extension; `SECURITY DEFINER`, `search_path = ''`, `is_admin()` first, revoked from `public, anon`, granted to `authenticated`, with a post-condition. `finishUploadAction` now takes path, role and extension from it, refuses (and releases the reservation) when the browser's `objectName` differs, runs the byte check on the reserved path, and `abandon()` removes only the path `admin_cancel_program_library_upload` returned. An already-finished upload has no reservation, so a repeated finish returns early and deletes nothing.
 - **Finding 3 (Low) — fixed, not exercised end to end.** `tusUpload` takes a `renewToken` callback. On a 401/403 it asks `renewUploadTokenAction` (admin-gated; re-signs the same DB-reserved path) for a fresh token, re-reads the offset with HEAD and carries on; up to 12 renewals (the 24-hour upload URL), and it gives up when a refusal follows a renewal with no bytes gained. Unproven without a 2-hour upload: recorded as PROJECT-STATUS §7 #25.
 - **TEST database:** `0038` applied; `0038_verify_TEST_db_only.sql` returned exactly its expected message (admin reads own reservation=true · unknown id rows=0 · approved read refused 42501 · anon exec=false · auth exec=true); its down ran inside a rolled-back transaction; `0038_verify_PROD_safe_readonly.sql` reads `ok = true` on TEST. Production untouched.
+
+## Round 2 — Codex · 2026-12-21 · REQUEST CHANGES
+
+*Pasted by the owner; reproduced as returned, with its tables restored to Markdown.*
+
+**Confirmed range**
+
+`220eacd54a0b3136b0b6c08cac92ec20b84964bb..f7502a7a4445d9bee78dc8edae26c0a1ca0861f8`
+
+Both SHAs resolve. The supplied base is the merge-base of the two commits. The range contains 17 commits. The checked-out branch is claude/pl1-program-library. Its subsequent commit changes only the review brief. All implementation findings below refer to the pinned head.
+
+**Scope match**
+
+Confirmed. All 67 changed files fall within the expected paths. No dependency, lockfile, environment file, unrelated migration or public marketing page change was found.
+
+**Files and context inspected**
+- AGENTS.md, the PL1 review brief and round-1 record, the sprint record, deployment and rollback instructions, and the specified project status, roadmap, security, workflow and Supabase safety sections.
+- Both migrations, both down scripts and all four verification scripts for 0037 and 0038.
+- Existing authorization and Storage patterns in 0003, 0010, 0017, 0024, 0029 and the toolkit download action.
+- All changed Program pages, admin pages, file Route Handlers, Program Library components and data-layer modules, including the editor, upload client, validation and server actions.
+- CSP configuration, toolkit navigation, search, reader links, admin revalidation, stylesheet scope, copy checker and e2e coverage.
+
+**Commands and evidence**
+
+| Check | Result |
+|---|---|
+| SHA resolution, merge-base, commit count, changed-file inventory | Passed |
+| Comparison of 1b643bc with the reviewed head | Application code and tests identical. Migration change limited to comments. New read-only verification SQL inspected separately. |
+| TypeScript with --noEmit --incremental false | Passed |
+| ESLint with --no-cache over application code, configuration, copy checker and e2e tests | Passed |
+| Copy checker with --without-delivery | 45 checks passed. Private delivery comparisons excluded. |
+| Added-line secret and unsafe HTML scan | No suspected credential or unsafe HTML insertion found |
+| Static SQL inspection | Four RLS-enabled tables, five Storage policies, 17 functions with pinned search paths, 16 SECURITY DEFINER functions and three internal helpers revoked from client roles |
+| Mocked upload renewal and finalization | Passed the reserved-path, cancellation, repeated-finish and token-renewal cases described below |
+| Mocked multi-file editor save | Reproduced Finding 2 |
+
+The local pnpm exec invocation failed during package-manager fetching. The checks above ran successfully using the repository's already-installed executables, without installing dependencies.
+
+The sprint record reports a successful build and a Preview run at 1b643bc with 186 tests, 184 passing initially, two passing on retry and zero failures. The reviewed head preserves that application code. The recorded critical dependency audit failure is unrelated to this diff.
+
+I did not rerun the production build, deployed e2e suite or database probes. No migration was executed. No repository files were changed, staged, committed or pushed.
+
+**Round-1 closure**
+
+| Finding | Result | Evidence |
+|---|---|---|
+| 1. Hub navigation prevents upload CSP taking effect | Closed | src/app/admin/content/page.tsx:76–87,106–118 uses a plain anchor for the library card. J11 at tests/e2e/journeys.spec.ts:1031–1035,1067–1081 enters through that card and checks the TUS requests and CSP errors. |
+| 2. Finish trusts the browser's object name | Closed | src/lib/program-library/admin-actions.ts:305–315,371–412 obtains the reservation from 0038, compares the supplied name, checks the reserved bytes and deletes only database-returned paths. Mocked mismatches, failed reads, lost cancellation races and repeated finishes behaved correctly. |
+| 3. Long uploads cannot renew authorization | Closed at code level | admin-actions.ts:323–337 accepts an upload ID and signs only the database-reserved path. tus-upload.ts:217–237 renews on 401/403 and resumes from HEAD. Simulated 401 and 403 interruptions resumed correctly. Repeated refusal without progress stopped. A real upload exceeding two hours remains unverified under §7 #25. |
+
+### Finding 1 — An unapproved administrator can access and manage the Program Library
+
+- **Severity** — High · **Merge call** — Blocking · **Confidence** — High
+- **Location** — src/app/admin/content/program-library/page.tsx:19 · src/app/admin/content/program-library/new/page.tsx:16 · src/app/admin/content/program-library/[id]/page.tsx:22 · src/lib/program-library/admin-actions.ts:55–64 · supabase/sql/migrations/0037_program_library.up.sql:445–488,562–570,607,622,675,728,885,940,1017,1082,1104 · supabase/sql/migrations/0038_program_library_upload_path.up.sql:40–46
+- **Issue** — The PL1 admin pages, server actions, admin RPCs and privileged Storage policies check admin membership without checking profile approval. The file-resolution RPC also independently authorizes an admin regardless of approval. The existing is_admin() definition in 0003_admins_helpers.up.sql:22–34 checks only membership in admins. The existing 0024_admin_management_rpcs.up.sql:60–71 permits adding an existing account without requiring approval. These authorization states can therefore diverge.
+- **Why it matters** — The sprint explicitly requires approved administrators. The repository's blocking gate requires both approval and admin authorization. An unapproved admin retains access to drafts, private contact information, files and publishing operations.
+- **Failure scenario** — An existing account is added to the admin roster before approval, or an administrator's application is subsequently declined while their admin membership remains. The member pages deny access, but the new management pages, privileged RPCs and Storage policies still authorize that account.
+- **Suggested fix** — Require both is_approved() and is_admin() throughout PL1's privileged paths, including page-level guards, server actions, database functions, file resolution and admin Storage policies. Ship the SQL correction through a new migration. Add a TEST case with admin membership and is_approved = false. Verify denial across pages, RPCs, uploads, downloads and publication operations.
+
+### Finding 2 — Moving a published entry to draft can publish its replacement files
+
+- **Severity** — High · **Merge call** — Blocking · **Confidence** — High
+- **Location** — src/components/program-library/pl-editor.tsx:306–357,412–418,429–438 · src/lib/program-library/admin-actions.ts:397–413 · supabase/sql/migrations/0037_program_library.up.sql:418–433,1036–1064 · Routes /admin/content/program-library/[id] and /api/program-library/*
+- **Issue** — The editor completes each upload and immediately repoints its live file row before saving the entry's requested publication status. The finish RPC preserves the entry's existing published status. The previous object is then deleted. When a later upload or the final entry save fails, the already-completed replacements remain attached to the published entry.
+- **Why it matters** — Files intended for a draft can become accessible to members. A failed save can also permanently replace a previously working published file despite the administrator receiving an error.
+- **Failure scenario** — An administrator edits a published film, selects a replacement cover and film, then confirms Move to draft. The cover succeeds and the film upload fails. I reproduced the following sequence using the pinned editor code with mocked upload operations: 1. Begin cover upload. 2. Finish cover upload. 3. Begin film upload. 4. Cancel failed film upload. 5. No draft save occurs. The SQL leaves the entry published with the replacement cover. The previous cover has already been scheduled for deletion.
+- **Suggested fix** — Keep verified uploads staged until the entry save commits. Apply the file replacements, removals, metadata and publication status together in one database transaction. Delete superseded objects only after that transaction succeeds. Add regression coverage for a failed second upload, failed final save and moving a published entry to draft with replacement files. Verify member visibility throughout each operation.
+
+### Finding 3 — Approved members can obtain raw file paths and issue longer-lived signed URLs directly
+
+- **Severity** — High · **Merge call** — Blocking · **Confidence** — High
+- **Location** — supabase/sql/migrations/0037_program_library.up.sql:452–459,546–573 · src/lib/program-library/file-access.ts:53–90 · /api/program-library/file/[id]/[role] and /api/program-library/media/[id]/cover
+- **Issue** — get_program_library_file() returns the raw Storage path and is executable by authenticated. An approved member can invoke that RPC independently of the Next.js Route Handler. The member Storage SELECT policy also permits direct signing of visible objects. Supabase documents that SELECT authorizes signed-URL creation, that callers specify the expiry, and that existing signed URLs remain usable independently of subsequent policy checks. (Storage permissions · Signed URL reference · Storage access control)
+- **Why it matters** — The accepted exposure in the brief covers the opaque path inside the application's 60-second redirect. These additional database and Storage permissions expose raw paths independently, including covers, and allow members to choose a longer authorization lifetime. The application enforces 60 seconds only on requests that pass through its own handler.
+- **Failure scenario** — An approved member obtains a signed URL with a longer lifetime while an entry is published. The administrator subsequently moves the entry to draft, retaining its file for later republication. Existing directly issued URLs can continue serving that file beyond the documented 60-second window.
+- **Suggested fix** — Separate member-facing authorization from privileged path resolution and signing. Restrict raw path access and signing to a narrowly scoped server-side mechanism that checks the caller's current approval and the entry's publication status and enforces the fixed expiry. Verify that an ordinary approved session cannot independently retrieve raw file metadata or mint arbitrary-duration URLs.
+
+### Finding 4 — Direct upload finalization bypasses the server's file-content check
+
+- **Severity** — Medium · **Merge call** — Fix before merge · **Confidence** — High
+- **Location** — src/lib/program-library/admin-actions.ts:387–399 · supabase/sql/migrations/0037_program_library.up.sql:1005–1068
+- **Issue** — The magic-byte validation exists exclusively in finishUploadAction. The underlying SECURITY DEFINER finalization RPC is executable by authenticated admins and checks the reserved object and its size without requiring evidence that the server performed content validation.
+- **Why it matters** — The database can register an invalid replacement through a direct administrative RPC call. The round-1 reserved-path correction protects the server action, while the database still exposes an independent finalization path.
+- **Failure scenario** — An authorized admin integration or modified client completes a reserved upload with incorrectly formatted content of the expected size and invokes the finalization RPC directly. The file row is repointed without the content check that the normal editor performs. This requires administrative access. It does not grant ordinary members write access.
+- **Suggested fix** — Restrict final registration to a trusted server-side operation, with a verifiable validation result tied to the reservation and uploaded object. Incorporate this into the atomic save correction from Finding 2.
+
+### Finding 5 — The production verification script fails before installation and after rollback
+
+- **Severity** — Medium · **Merge call** — Should-fix before deployment · **Confidence** — High
+- **Location** — supabase/sql/verification/0037_verify_PROD_safe_readonly.sql:4–7,66–78 · docs/program-library/DEPLOYMENT.md:25,58
+- **Issue** — Checks 8 and 9 directly reference tables and a function created by 0037. When those objects are absent, PostgreSQL cannot resolve the references. The deployment guide promises that running the verification before installation or after rollback returns negative ok results.
+- **Why it matters** — The prescribed production verification procedure fails precisely when the owner is confirming that the migration is absent or that rollback succeeded.
+- **Failure scenario** — The owner completes the documented rollback and executes the production verification script. The category and completeness queries raise missing-object errors, preventing the promised verification result.
+- **Suggested fix** — Provide an absence-safe, read-only catalog verification for pre-installation and post-rollback checks. Run the data-integrity queries only after confirming the required objects exist. Rehearse both states on TEST.
+
+**Other checks verified**
+- The four member page implementations check the caller's profile before rendering protected content or reading library entries.
+- The member listing RPC enforces approval and published visibility. The member-facing DTO and search implementation omit draft records, raw Storage paths and uploader identifiers.
+- All four new application tables enable RLS, have no client policies and revoke direct client table privileges.
+- The two buckets have distinct policy predicates. Neither toolkit proof numbers nor dormant-table permissions changed.
+- The normal file handler uses a 60-second signed URL, sanitized attachment names, PDF-only exhibition preview and no-referrer. Both handlers use uniform no-store 404 responses for their explicit refusals.
+- The cover handler restricts image content types and sets private caching, Vary: Cookie and sandbox CSP.
+- The CSP change is confined to the designated admin route pattern in production configuration.
+- The toolkit move preserves the explorer, guide routes, search destinations, reader back links and CMS revalidation. The partial copy checker confirms 4 sections, 22 focus areas and 83 templates.
+- Existing test coverage does not establish the mixed approval/admin case or failed multi-file replacement safety. J11 removes its cover when unpublishing, so its subsequent 404 also does not independently establish denial for a retained draft file.
+
+> **Verdict: REQUEST CHANGES** — The three round-1 fixes are present, but approval enforcement, draft-file visibility and server-controlled download issuance still have blocking gaps.
+> Reviewed range: `220eacd54a0b3136b0b6c08cac92ec20b84964bb..f7502a7a4445d9bee78dc8edae26c0a1ca0861f8` · Reviewed by Codex on 2026-12-21.
+
+### Build-side triage of round 2
+
+All five findings were checked against the code and hold: `is_admin()` (0003) tests admin membership only, and every PL1 privileged path relies on it alone; the editor registers each finished upload before the final save; `get_program_library_file()` returns a raw path to any approved session and `program_library_select_approved` lets that session sign; the finish RPC is callable directly by an admin session; checks 8 and 9 name 0037's objects directly. Fixes follow below, round by round.
