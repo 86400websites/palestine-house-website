@@ -30,12 +30,16 @@ export function PlThumb({
   coverUrl,
   index = 0,
   className = "",
+  eager = false,
 }: {
   collection: PlCollection;
   title: string;
   coverUrl: string | null;
   index?: number;
   className?: string;
+  /* The details sheet opens on demand, so its photo loads at once rather
+     than lazily (a lazy photo was still arriving when the sheet appeared). */
+  eager?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
   const meta = COLLECTION_META[collection];
@@ -54,7 +58,7 @@ export function PlThumb({
       src={src}
       alt=""
       className={className || undefined}
-      loading="lazy"
+      loading={eager ? "eager" : "lazy"}
       decoding="async"
       style={src === meta.image ? { objectPosition: meta.imagePosition } : undefined}
       onError={() => setFailed(true)}

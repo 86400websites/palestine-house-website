@@ -99,6 +99,7 @@ export function PlDetails({
               title={entry.title}
               coverUrl={entry.coverUrl}
               className="pl-dphoto"
+              eager
             />
             <p className="pl-label">
               <Icon className="pl-icon" aria-hidden="true" />
