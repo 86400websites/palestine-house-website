@@ -393,8 +393,13 @@ export function PlEditor({
           return;
         }
         id = created.id;
+        /* The id lives in state, so a retry after a failed upload updates
+           this same draft instead of adding another. The address is NOT
+           moved to /{id} here: the save's revalidation refetches the current
+           route, and a changed address turned that refetch into a navigation
+           to the [id] page in the middle of the save, which then never
+           reached the upload (seen on the Preview by journey J11). */
         setEntryId(id);
-        window.history.replaceState(null, "", `${BASE}/${id}`);
         if (status === "draft" && roles.length === 0) {
           leave("draft");
           return;

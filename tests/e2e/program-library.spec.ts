@@ -280,13 +280,14 @@ test.describe("as the HQ admin", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Add film" })).toBeVisible();
     const before = page.url();
     // On a phone the details panel shows Next; Publish lives on the second panel.
-    const next = page.locator(".pl-editor-actions .pl-next");
+    const next = page.locator(".pl-editor-actions .pl-next").filter({ visible: true });
     if (await next.isVisible()) await next.click();
-    await page.locator(".pl-editor-actions .pl-submit").click();
-    await expect(page.locator("#pl-editor-err")).toHaveText("Enter a name or title first.");
+    await page.locator(".pl-editor-actions .pl-submit").filter({ visible: true }).click();
+    await expect(page.locator("#pl-editor-err").filter({ visible: true })).toHaveText("Enter a name or title first.");
     // The error's field is brought back into view and focused, even from the other panel.
-    await expect(page.locator("#pl-f-title")).toBeFocused();
-    await expect(page.locator("#pl-f-title")).toHaveAttribute("aria-invalid", "true");
+    const title = page.locator("#pl-f-title").filter({ visible: true });
+    await expect(title).toBeFocused();
+    await expect(title).toHaveAttribute("aria-invalid", "true");
     // Nothing was created: the address never moved to an entry id.
     expect(page.url()).toBe(before);
     // Closing an untouched editor goes straight back to the list.

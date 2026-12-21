@@ -1036,13 +1036,13 @@ test("PL-013 (J11): the Program Library publishes to members and comes off again
   } else {
     await m.getByRole("link", { name: "Add artist" }).click();
     await expect(m.getByRole("heading", { level: 1, name: "Add artist" })).toBeVisible();
-    await m.locator("#pl-f-title").fill(TITLE);
+    await m.locator("#pl-f-title").filter({ visible: true }).fill(TITLE);
   }
 
   // Category (the first one offered), a way to reach them, and a cover photo:
   // a 1×1 PNG, small, but it travels the same TUS path as a 50 GB film.
-  await m.locator("#pl-f-category").selectOption({ index: 1 });
-  await m.locator("#pl-f-email").fill("e2e@robot-test.invalid");
+  await m.locator("#pl-f-category").filter({ visible: true }).selectOption({ index: 1 });
+  await m.locator("#pl-f-email").filter({ visible: true }).fill("e2e@robot-test.invalid");
   await m.getByLabel("Cover photo (optional)", { exact: true }).setInputFiles({
     name: "robot-cover.png",
     mimeType: "image/png",
@@ -1060,7 +1060,7 @@ test("PL-013 (J11): the Program Library publishes to members and comes off again
       storageCalls.push(`CSP: ${msg.text()}`);
     }
   });
-  await m.locator(".pl-editor-actions .pl-submit").click();
+  await m.locator(".pl-editor-actions .pl-submit").filter({ visible: true }).click();
   await m.waitForURL(`**${BASE}?collection=artists&saved=published`, { timeout: 120_000 });
   expect(
     storageCalls.filter((c) => c.startsWith("CSP")),
