@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Date** | Opened and built 2026-12-21. **Ready for Review**, not merged: the owner applies `0037` on production, commissions or accepts the independent review, and merges |
+| **Date** | Opened and built 2026-12-21. **Ready for Review**, not merged: the owner applies `0037` and `0038` on production, has review round 2 run at the new head (round 1 asked for changes; all three findings are fixed), and merges |
 | **Branch / PR** | `claude/pl1-program-library` / [#118](https://github.com/86400websites/palestine-house-website/pull/118) |
 | **Goal** | Turn `/program` into a two-card landing and give approved members a curated, private Program Library of films, exhibitions and contacts that admins publish. |
 
@@ -14,6 +14,7 @@
 - **Admin UI.** Hub card in Content admin; the manager (five tabs, search, status filter, contextual Add, Draft/Published, Edit, Publish with confirm or a jump to the missing field, Unpublish with confirm); the full-page two-panel editor (More details, sticky actions, phone panel switching, inline errors that focus and reveal their field, no double submit, discard and move-to-draft confirms, `+ Add a category`).
 - **Files.** Downloads 303 to a 60-second signed URL; covers stream same-origin. Admin uploads go straight from the browser to Storage over resumable TUS (6 MB chunks) under a server-reserved path, checked by size and first bytes before they are registered; the old file is removed only after the new one is registered. The CSP gains the project's Supabase origin on the editor's routes only.
 - **Tests.** `tests/e2e/program-library.spec.ts` (PL-001 to PL-012, both viewports, all roles) and journey J11 (PL-013: publish with a real resumable cover upload → a member sees it → move to draft → its cover answers 404). The toolkit checks moved to `/program/guides`; the gate lists gained every new route. FEATURE-LIST §I proposed for the owner's approval.
+- **Review round 1 fixes (`1b643bc`).** ① The Content admin card for the Program Library is a plain link that loads a new page, so the editor always gets its upload CSP (a client-side navigation kept `connect-src 'self'`); J11 now reaches the editor by clicking that card. ② `0038` adds `admin_get_program_library_upload`: finishing an upload checks the bytes of the path the database reserved, refuses a different browser path, and deletes only paths the database returned. ③ The upload client renews an expired 2-hour token for the same reserved path and resumes from Storage's own offset.
 - **Docs.** `docs/program-library/README.md` and `DEPLOYMENT.md`, TECH-ARCHITECTURE §0, PROJECT-STATUS, ROADMAP, FEATURE-LIST, the review brief.
 
 ## Prompt used
@@ -1708,11 +1709,12 @@ Begin now.
 
 ## Checks & results
 
-- **typecheck ✅ · lint ✅ · build ✅** at every sub-step and at the final code head `7cdcb13`.
+- **typecheck ✅ · lint ✅ · build ✅** at every sub-step, at the first code head `7cdcb13`, and at the review-fix head `1b643bc`.
 - **Copy checker** (`scripts/verify-public-copy.ts --without-delivery`): 45 checks, 0 failures; the library's folders are now in the private-shell scan.
 - **CI:** install, typecheck, lint and build green; the blocking audit step is red on a new critical `cross-spawn` advisory (via `eslint`, dev-only) that this branch did not introduce (no dependency change; `main` has the same tree). PROJECT-STATUS §7 #24.
 - **Launch Gate, full run on the Preview of `7cdcb13`** (non-production database): **186 tests, 183 passed at the first attempt, 3 passed on their automatic retry, 0 failed** (26.8 min). The three retries were `/bring-ph` page-load timeouts on the cold Preview in PG-004, PG-006 and PG-007, public pages PL1 does not touch; the previous full run passed them at the first attempt.
-- **Database (TEST only):** `0037` applied; the TEST-only role simulation and the production-safe verification as recorded in the files; the down rehearsed, fixed once, rehearsed again; the up re-applied. TEST left at its baseline: the one draft robot entry J11 reuses, no files, no objects, 40 categories.
+- **After review round 1, full run on the Preview of `1b643bc`:** **186 tests, 184 passed at the first attempt, 2 passed on their automatic retry, 0 failed** (20.2 min). The retries were PG-007 and PG-009, public-page timeouts on the cold Preview, outside PL1. Before it, the affected specs alone: J11 reaching the editor by clicking the Content admin card 1/1, `program-library.spec.ts` 26/26 on both viewports, `access-allowed` + `access-denied` 50/50 on both viewports.
+- **Database (TEST only):** `0038` applied after round 1, its role probe returning exactly the expected message, its down run in a rolled-back transaction, its read-only verification `ok`. Before that, `0037` applied; the TEST-only role simulation and the production-safe verification as recorded in the files; the down rehearsed, fixed once, rehearsed again; the up re-applied. TEST left at its baseline: the one draft robot entry J11 reuses, no files, no objects, 40 categories.
 - **Visual QA (PL1-M)** on the Preview at 320, 375, 390, 768, 1024, 1280×720, 1366×768, 1440 and 1920: the landing, Guides & Templates, the library home, all five collections, the details sheets, the home search, the admin hub, the manager for each collection, every editor (details, More details, + Add a category, access panel, inline error), an existing entry's editor and the publish confirm. 84 page × width checks, no sideways overflow. Screenshots are **outside the repo** (`../PL1-visual-qa/`, next to the repository folder), taken against clearly fake robot entries on TEST that were deleted afterwards.
 
 ## Deviations & learnings
@@ -1721,12 +1723,14 @@ Begin now.
 - **Visual QA caught three more:** contact icons stacked one per line in the shrink-to-fit actions column; a phone-width rule meant for button icons hid every contact icon; the details sheet's photo was lazy and arrived after the sheet. All fixed.
 - **`storage.protect_delete`:** Supabase blocks a direct `DELETE` on storage tables. The down migration sets `storage.allow_delete_query` for its own transaction, and only after its guard proved the bucket empty.
 - **Streaming duplicates:** a streamed page can briefly hold a hidden second copy of the editor, so the specs pick the visible one.
+- **A CSP belongs to the page load, not the address** (review round 1). A path-scoped header only reaches a document loaded at that path, and Next's `<Link>` keeps the old document. Every way into a path with a different CSP must be a full page load, and a test must arrive the way a person does, by clicking, not with `goto`.
+- **Never let the browser name what the server checks or deletes** (review round 1). The server re-reads the reservation from the database; the browser's copy is only compared against it.
 - **Recorded for the owner (D-PL1-a, D-PL1-b):** migration `0037`; verification files named `0037_verify_*`; `next.config.ts` and `scripts/verify-public-copy.ts` touched under scope-change notes; FEATURE-LIST §I proposed; the new strings; "Others"; film defaults to Upload; oldest-first ordering; no Ctrl/⌘+K indexing.
 
 ## Follow-ups
 
-- **Owner, before merge:** commission the independent review ([`code-reviews/PL1-program-library-review.md`](../code-reviews/PL1-program-library-review.md)); approve FEATURE-LIST §I; check the production Storage upload limit, apply `0037`, run the read-only verification ([`program-library/DEPLOYMENT.md`](../program-library/DEPLOYMENT.md)); merge.
+- **Owner, before merge:** have review round 2 run at the new head ([`code-reviews/PL1-program-library-review.md`](../code-reviews/PL1-program-library-review.md)); approve FEATURE-LIST §I; check the production Storage upload limit, apply `0037` then `0038`, run both read-only verifications ([`program-library/DEPLOYMENT.md`](../program-library/DEPLOYMENT.md)); merge.
 - **Separate small PR:** the `cross-spawn` audit failure (§7 #24).
-- **Not verified, by nature:** a real multi-gigabyte film upload (it rides the same TUS path J11 proves with a small file, but its limit is the project's Storage setting), and a cover larger than 4.5 MB through the streaming cover route on Vercel.
+- **Not verified, by nature:** token renewal for an upload running past 2 hours (built and type-checked; exercising it needs an upload that long, PROJECT-STATUS §7 #25); a real multi-gigabyte film upload (it rides the same TUS path J11 proves with a small file, but its limit is the project's Storage setting), and a cover larger than 4.5 MB through the streaming cover route on Vercel.
 - **Possible later:** index the library in Ctrl/⌘+K; a delete action for entries (there is none by design today).
 

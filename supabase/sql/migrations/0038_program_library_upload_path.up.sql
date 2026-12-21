@@ -70,6 +70,4 @@ $check$;
 commit;
 
 -- Verify: supabase/sql/verification/0038_verify_TEST_db_only.sql (role probes,
--- TEST only). The PROD-safe read-only check is the post-condition above plus
--- 0037_verify_PROD_safe_readonly.sql, which already counts every
--- program_library definer that anon can execute (expected 0).
+-- TEST only) and 0038_verify_PROD_safe_readonly.sql (read-only, PROD-safe).
