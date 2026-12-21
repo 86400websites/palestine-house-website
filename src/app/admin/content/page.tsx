@@ -74,6 +74,12 @@ const SECTIONS = [
     desc: "The guide and templates a partner downloads.",
   },
   {
+    /* PL1: the Program Library's films, exhibitions and contacts. */
+    href: "/admin/content/program-library",
+    title: "Program Library",
+    desc: "Films, exhibitions and contacts for the member library.",
+  },
+  {
     href: "/admin/content/admins",
     title: "Admins",
     desc: "Add or remove the team members who manage this.",
