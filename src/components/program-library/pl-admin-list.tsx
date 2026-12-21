@@ -15,7 +15,8 @@ import { setPublishedAction } from "@/lib/program-library/admin-actions";
 import type { PlAdminRow } from "@/lib/program-library/types";
 import { COLLECTION_ICON } from "./pl-icons";
 import { PlConfirm, type PlConfirmSpec } from "./pl-confirm";
-import { PlFlash, SAVED_MESSAGES, type PlSavedKind } from "./pl-flash";
+import { SAVED_MESSAGES, type PlSavedKind } from "@/lib/program-library/saved";
+import { PlFlash } from "./pl-flash";
 import { PlNoMatches } from "./pl-states";
 import { PlThumb } from "./pl-thumb";
 

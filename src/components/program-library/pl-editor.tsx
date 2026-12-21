@@ -40,7 +40,7 @@ import { formatIssue, LIMITS, publishIssue, type PlIssue } from "@/lib/program-l
 import { norm } from "@/lib/program-library/search";
 import { COLLECTION_ICON, FacebookIcon, InstagramIcon, YoutubeIcon } from "./pl-icons";
 import { PlConfirm, type PlConfirmSpec } from "./pl-confirm";
-import type { PlSavedKind } from "./pl-flash";
+import type { PlSavedKind } from "@/lib/program-library/saved";
 
 /* The full-page Program Library editor (PL1-K), the prototype's two-panel
    form: details on the left (with "More details" for the optional fields),

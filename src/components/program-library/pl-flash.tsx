@@ -29,15 +29,3 @@ export function PlFlash({ message, onClose }: { message: string | null; onClose:
   );
 }
 
-export const SAVED_MESSAGES = {
-  published: "Published for members",
-  changes: "Changes published",
-  draft: "Draft saved · Hidden from members",
-  unpublished: "Unpublished · Saved as a draft",
-} as const;
-
-export type PlSavedKind = keyof typeof SAVED_MESSAGES;
-
-export function isSavedKind(v: unknown): v is PlSavedKind {
-  return typeof v === "string" && v in SAVED_MESSAGES;
-}

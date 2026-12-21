@@ -4,7 +4,7 @@ import { isAdmin } from "@/lib/auth/profile";
 import { getAdminRows } from "@/lib/program-library/data";
 import { isCollection } from "@/lib/program-library/collections";
 import { PlAdminList } from "@/components/program-library/pl-admin-list";
-import { isSavedKind } from "@/components/program-library/pl-flash";
+import { isSavedKind } from "@/lib/program-library/saved";
 
 /* /admin/content/program-library — manage the library (PL1-J).
    Gate first: notFound() throws before any data read or JSX. The rows come
