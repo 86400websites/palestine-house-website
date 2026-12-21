@@ -297,6 +297,45 @@ const finishSchema = z.object({
   objectName: z.string().regex(OBJECT_RE),
 });
 
+type Reserved = { path: string; role: PlFileRole; ext: string };
+
+/* A pending upload's reserved path, role and extension (0038), or null when
+   it is unknown, already finished or cancelled. Server-only: the editor gets
+   no more than beginUploadAction already gave it. */
+async function reservedUpload(supabase: Supabase, uploadId: string): Promise<Reserved | null> {
+  const { data, error } = await supabase.rpc("admin_get_program_library_upload", {
+    p_upload_id: uploadId,
+  });
+  const row = (Array.isArray(data) ? data[0] : null) as
+    | { storage_path: string; role: string; file_ext: string }
+    | null;
+  if (error || !row || !OBJECT_RE.test(row.storage_path)) return null;
+  if (!(FILE_ROLES as readonly string[]).includes(row.role)) return null;
+  return { path: row.storage_path, role: row.role as PlFileRole, ext: row.file_ext };
+}
+
+const renewSchema = z.object({ uploadId: uuid });
+
+/* A fresh upload token for the SAME reserved path, for a long upload whose
+   2-hour token ran out mid-way (finding 3). The resumable upload itself
+   lasts 24 hours, so the bytes already sent are kept. Returns null when the
+   reservation is gone; the editor then gives up as before. */
+export async function renewUploadTokenAction(
+  input: z.input<typeof renewSchema>,
+): Promise<{ token: string } | null> {
+  const parsed = renewSchema.safeParse(input);
+  if (!parsed.success) return null;
+  const guard = await adminGuard();
+  if (!guard.ok) return null;
+  const reserved = await reservedUpload(guard.supabase, parsed.data.uploadId);
+  if (!reserved) return null;
+  const { data, error } = await guard.supabase.storage
+    .from(BUCKET)
+    .createSignedUploadUrl(reserved.path);
+  if (error || !data?.token) return null;
+  return { token: data.token };
+}
+
 /* The first kilobyte of the uploaded object, read back as the admin. */
 async function headBytes(supabase: Supabase, objectName: string): Promise<Uint8Array | null> {
   const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(objectName, 60);
@@ -325,18 +364,27 @@ export async function finishUploadAction(
   if (!guard.ok) return { ok: false, message: guard.message };
   const { supabase } = guard;
 
-  const role = objectName.split("/")[2] as PlFileRole;
-  const ext = objectName.slice(objectName.lastIndexOf(".") + 1);
+  /* The path, role and extension come from the reservation in the database,
+     never from the browser: the bytes checked below are the bytes that get
+     registered, and only paths the database returns are ever deleted (PL1
+     review round 1, finding 2). */
+  const reserved = await reservedUpload(supabase, uploadId);
+  if (!reserved) return { ok: false, message: UPLOAD_FAILED };
+  const { path, role, ext } = reserved;
 
   const abandon = async (message: string, field: PlFileRole = role): Promise<PlActionResult> => {
-    const { data: path } = await supabase.rpc("admin_cancel_program_library_upload", {
+    const { data: cancelled } = await supabase.rpc("admin_cancel_program_library_upload", {
       p_upload_id: uploadId,
     });
-    await removeObjects(supabase, [typeof path === "string" ? path : null, objectName]);
+    await removeObjects(supabase, [typeof cancelled === "string" ? cancelled : null]);
     return { ok: false, message, field };
   };
 
-  const head = await headBytes(supabase, objectName);
+  /* A browser that names another object is out of step with its own upload:
+     release the reservation, and touch nothing else. */
+  if (objectName !== path) return abandon(UPLOAD_FAILED);
+
+  const head = await headBytes(supabase, path);
   if (!head) return abandon(UPLOAD_FAILED);
   if (!bytesMatchExtension(ext, head)) {
     return abandon(

@@ -1023,8 +1023,18 @@ test("PL-013 (J11): the Program Library publishes to members and comes off again
   };
   const robotRow = () => m.getByRole("row").filter({ hasText: TITLE });
 
+  // Arrive the way an admin does: from the content hub, by clicking its
+  // card. The upload CSP is sent per document, so this proves the card loads
+  // a new document; a client-side navigation would keep the hub's
+  // connect-src 'self' and the upload below would be blocked (PL1 review
+  // round 1, finding 1).
+  await m.goto("/admin/content");
+  await m.getByRole("link", { name: /Program Library/ }).click();
+  await expect(m.getByRole("heading", { level: 1, name: "Program Library" })).toBeVisible();
+  await m.getByRole("button", { name: "Artists", exact: true }).filter({ visible: true }).click();
+  await expect(m.getByRole("link", { name: "Add artist" }).filter({ visible: true })).toBeVisible();
+
   // A crashed earlier run may have left it published: unpublish first.
-  await openList();
   if (await m.getByRole("button", { name: `Unpublish · ${TITLE}` }).count()) {
     await m.getByRole("button", { name: `Unpublish · ${TITLE}` }).click();
     await m.getByRole("dialog").getByRole("button", { name: "Unpublish" }).click();

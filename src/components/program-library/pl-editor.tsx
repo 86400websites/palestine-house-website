@@ -26,6 +26,7 @@ import {
   beginUploadAction,
   cancelUploadAction,
   finishUploadAction,
+  renewUploadTokenAction,
   saveEntryAction,
 } from "@/lib/program-library/admin-actions";
 import { tusUpload, UploadAbortedError, UploadHttpError } from "@/lib/program-library/tus-upload";
@@ -322,6 +323,8 @@ export function PlEditor({
         file,
         ticket,
         signal: controller.signal,
+        renewToken: async () =>
+          (await renewUploadTokenAction({ uploadId: ticket.uploadId }))?.token ?? null,
         onProgress: (sent, total) =>
           setUploads((u) => ({ ...u, [role]: { progress: total ? sent / total : 0 } })),
       });
