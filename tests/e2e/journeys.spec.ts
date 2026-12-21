@@ -6,7 +6,12 @@ import {
   type Locator,
 } from "@playwright/test";
 import { writeFileSync } from "node:fs";
-import { DECLINED_HEADING, PENDING_HEADING, openPanel } from "./helpers/app";
+import {
+  DECLINED_HEADING,
+  PENDING_HEADING,
+  TOOLKIT_SECTIONS,
+  openPanel,
+} from "./helpers/app";
 import { ROLES, rolePassword } from "./helpers/roles";
 
 /* The write journeys — run ONCE per full run (their own Playwright project,
@@ -140,7 +145,8 @@ test("AC-014/AC-015/AD-001/FM-004/FM-005/FM-008/IN-002 (J2): the applicant journ
     .toBeGreaterThan(0);
   // A declined account gets the same truthful answer on every section page (CR1),
   // and waiting for it means the count below reads a finished page.
-  for (const section of ["/setup", "/operate", "/program", "/support"]) {
+  // The /program landing and the Program Library hold it too (PL1).
+  for (const section of [...TOOLKIT_SECTIONS, "/program", "/program/library"]) {
     await d.page.goto(section);
     await expect(
       d.page.getByRole("heading", { name: DECLINED_HEADING }),
@@ -309,7 +315,7 @@ test("CT-007/AD-003 (J5): Draft hides a focus area everywhere; Live restores it;
   const p = await approved.newPage();
   const guideLinks = async () => {
     const all = new Set<string>();
-    for (const section of ["/setup", "/operate", "/program", "/support"]) {
+    for (const section of TOOLKIT_SECTIONS) {
       await p.goto(section);
       await p
         .waitForSelector('a[href$="/guide"]', { state: "attached", timeout: 30_000 })
@@ -340,7 +346,7 @@ test("CT-007/AD-003 (J5): Draft hides a focus area everywhere; Live restores it;
   try {
     // The approved partner no longer sees it: 21 focus areas, title nowhere.
     await expect.poll(countAll, { timeout: 120_000 }).toBe(21);
-    for (const section of ["/setup", "/operate", "/program", "/support"]) {
+    for (const section of TOOLKIT_SECTIONS) {
       await p.goto(section);
       expect(
         (await p.content()).includes(title!),
@@ -992,6 +998,154 @@ test("AD-005 (J8): admin management adds and removes — and refuses self-remova
       }
     }
     await admin.close();
+  }
+});
+
+test("PL-013 (J11): the Program Library publishes to members and comes off again — with a real resumable cover upload", async ({
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(420_000);
+  /* One robot entry, reused across runs: there is no delete in the manager (by
+     design), so the journey finds its own entry by name, or adds it once, and
+     always leaves it as a DRAFT with no file. Non-production data only; the
+     address is in the reserved .invalid domain, so it can never reach anyone. */
+  const TITLE = "E2E Robot Contact";
+  const BASE = "/admin/content/program-library";
+  const admin = await roleContext(browser, baseURL!, "admin");
+  const m = await admin.newPage();
+  const approved = await roleContext(browser, baseURL!, "approved");
+  const p = await approved.newPage();
+
+  const openList = async () => {
+    await m.goto(`${BASE}?collection=artists`);
+    await expect(m.getByRole("heading", { level: 1, name: "Program Library" })).toBeVisible();
+  };
+  const robotRow = () => m.getByRole("row").filter({ hasText: TITLE });
+
+  // A crashed earlier run may have left it published: unpublish first.
+  await openList();
+  if (await m.getByRole("button", { name: `Unpublish · ${TITLE}` }).count()) {
+    await m.getByRole("button", { name: `Unpublish · ${TITLE}` }).click();
+    await m.getByRole("dialog").getByRole("button", { name: "Unpublish" }).click();
+    await expect(robotRow().getByText("Draft")).toBeVisible({ timeout: 30_000 });
+  }
+  if (await robotRow().count()) {
+    await m.getByRole("link", { name: `Edit ${TITLE}` }).click();
+    await expect(m.getByRole("heading", { level: 1, name: "Edit artist" })).toBeVisible();
+  } else {
+    await m.getByRole("link", { name: "Add artist" }).click();
+    await expect(m.getByRole("heading", { level: 1, name: "Add artist" })).toBeVisible();
+    await m.locator("#pl-f-title").fill(TITLE);
+  }
+
+  // Category (the first one offered), a way to reach them, and a cover photo:
+  // a 1×1 PNG, small, but it travels the same TUS path as a 50 GB film.
+  await m.locator("#pl-f-category").selectOption({ index: 1 });
+  await m.locator("#pl-f-email").fill("e2e@robot-test.invalid");
+  await m.getByLabel("Cover photo (optional)", { exact: true }).setInputFiles({
+    name: "robot-cover.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+      "base64",
+    ),
+  });
+  const storageCalls: string[] = [];
+  m.on("request", (r) => {
+    if (r.url().includes("/storage/v1/upload/resumable")) storageCalls.push(r.method());
+  });
+  m.on("console", (msg) => {
+    if (msg.type() === "error" && /Content Security Policy/i.test(msg.text())) {
+      storageCalls.push(`CSP: ${msg.text()}`);
+    }
+  });
+  await m.locator(".pl-editor-actions .pl-submit").click();
+  await m.waitForURL(`**${BASE}?collection=artists&saved=published`, { timeout: 120_000 });
+  expect(
+    storageCalls.filter((c) => c.startsWith("CSP")),
+    "the CSP blocked the upload",
+  ).toHaveLength(0);
+  expect(storageCalls, "the cover did not go straight to Storage over TUS").toEqual(
+    expect.arrayContaining(["POST", "PATCH"]),
+  );
+  await expect(robotRow().getByText("Published")).toBeVisible({ timeout: 30_000 });
+
+  let cleaned = false;
+  let coverPath: string | null = null;
+  try {
+    // The approved member sees it, its cover arrives through the gated route,
+    // and the details sheet offers the email.
+    await expect
+      .poll(
+        async () => {
+          await p.goto("/program/library/artists");
+          return p.getByRole("button", { name: `View details for ${TITLE}` }).count();
+        },
+        { timeout: 60_000 },
+      )
+      .toBeGreaterThan(0);
+    const cover = p.locator('img[src*="/api/program-library/media/"]').first();
+    await expect(cover).toBeVisible();
+    await expect
+      .poll(() => cover.evaluate((img) => (img as HTMLImageElement).naturalWidth), {
+        timeout: 30_000,
+      })
+      .toBeGreaterThan(0);
+    coverPath = await cover.getAttribute("src");
+    await p.getByRole("button", { name: `View details for ${TITLE}` }).first().click();
+    const sheet = p.getByRole("dialog");
+    await expect(sheet.getByRole("heading", { name: TITLE })).toBeVisible();
+    await expect(sheet.getByRole("link", { name: `Email ${TITLE}` }).first()).toHaveAttribute(
+      "href",
+      "mailto:e2e@robot-test.invalid",
+    );
+    await p.keyboard.press("Escape");
+    // And the home search finds it, grouped under Artists.
+    await p.goto("/program/library");
+    await p.getByRole("searchbox", { name: "Search the library" }).fill("robot contact");
+    await expect(p.locator(".pl-result-set h2")).toContainText(["Artists"]);
+
+    // Clean up: remove the cover and move it back to draft, in one save.
+    await openList();
+    await m.getByRole("link", { name: `Edit ${TITLE}` }).click();
+    await m.getByRole("button", { name: "Remove Cover photo (optional)" }).click();
+    await m.getByRole("button", { name: "Move to draft" }).first().click();
+    await m.getByRole("dialog").getByRole("button", { name: "Move to draft" }).click();
+    await m.waitForURL(`**${BASE}?collection=artists&saved=draft`, { timeout: 60_000 });
+    await expect(robotRow().getByText("Draft")).toBeVisible({ timeout: 30_000 });
+    cleaned = true;
+
+    // Gone for members: not in the table, and its cover route answers 404.
+    await expect
+      .poll(
+        async () => {
+          await p.goto("/program/library/artists");
+          return p.getByRole("button", { name: `View details for ${TITLE}` }).count();
+        },
+        { timeout: 60_000 },
+      )
+      .toBe(0);
+    if (coverPath) {
+      const response = await p.request.get(coverPath, { maxRedirects: 0 });
+      expect(response.status(), "an unpublished entry's cover still served").toBe(404);
+    }
+  } finally {
+    if (!cleaned) {
+      // Best effort: never leave the robot published.
+      await openList().catch(() => {});
+      const off = m.getByRole("button", { name: `Unpublish · ${TITLE}` });
+      if (await off.count().catch(() => 0)) {
+        await off.click().catch(() => {});
+        await m
+          .getByRole("dialog")
+          .getByRole("button", { name: "Unpublish" })
+          .click()
+          .catch(() => {});
+      }
+    }
+    await admin.close();
+    await approved.close();
   }
 });
 

@@ -139,7 +139,10 @@ test.describe("as the pending partner", () => {
     // them says it itself), and it must resolve no focus-area title, no
     // guide body, no template row, no download control. Waiting for the notice
     // also means the checks below read the finished page, not a loading shell.
-    for (const path of ["/setup", "/operate", "/program", "/support", ...content.guideLinks]) {
+    // Every platform page but the dashboard, already checked above: the /program
+    // landing, the toolkit sections and the Program Library (PL1) included.
+    const paths = PLATFORM_ROUTES.filter((p) => p !== "/dashboard");
+    for (const path of [...paths, ...content.guideLinks]) {
       await page.goto(path);
       await expect(
         page.getByRole("heading", { name: PENDING_HEADING }),
