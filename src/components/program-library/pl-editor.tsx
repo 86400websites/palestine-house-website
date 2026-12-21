@@ -26,6 +26,7 @@ import {
   beginUploadAction,
   cancelUploadAction,
   finishUploadAction,
+  remainingUploadsAction,
   renewUploadTokenAction,
   saveEntryAction,
 } from "@/lib/program-library/admin-actions";
@@ -65,10 +66,34 @@ import type { PlSavedKind } from "@/lib/program-library/saved";
    file is deleted only then (admin-actions.ts). */
 
 const BASE = "/admin/content/program-library";
+const GENERIC_ERROR = "Something went wrong. Please try again.";
+const UPLOAD_FAILED = "The upload did not finish. Please choose the file again.";
 const NEW_CATEGORY = "__new__";
 
 type Panel = "details" | "access";
 type Upload = { progress: number } | null;
+
+/* The order files go up in: the small ones first and the film or exhibition
+   (often gigabytes) last, so a problem with a small file shows before the
+   long upload rather than after it. */
+const UPLOAD_ORDER: PlFileRole[] = ["cover", "promo", "film", "exhibition"];
+
+/* An upload checked and staged by an attempt that did not save, with the very
+   File it came from. */
+type StagedUpload = { file: File; uploadId: string };
+type StagedStore = Partial<Record<PlFileRole, StagedUpload>>;
+
+/* Cancel staged uploads (all of them, or the given roles) and forget them.
+   Fire and forget: a reservation this misses (a closed tab) is released by
+   the 24-hour claim. */
+function releaseStaged(store: StagedStore, roles?: PlFileRole[]) {
+  for (const role of roles ?? (Object.keys(store) as PlFileRole[])) {
+    const staged = store[role];
+    if (!staged) continue;
+    delete store[role];
+    void cancelUploadAction({ uploadId: staged.uploadId }).catch(() => undefined);
+  }
+}
 
 const LABELS: Record<"contact" | "exhibition" | "film", Partial<Record<PlFieldKey, string>>> = {
   contact: {
@@ -168,6 +193,13 @@ export function PlEditor({
   const [dirty, setDirty] = useState(false);
   const [confirm, setConfirm] = useState<PlConfirmSpec | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  /* Uploads checked and staged by an attempt that did not save (a refused
+     publish, a dropped connection), per role: a retry with the same file
+     reuses them instead of sending the bytes again. Cancelled when that file
+     is changed or removed, or the editor closes without saving. */
+  const stagedRef = useRef<StagedStore>({});
+  /* False once the editor has gone: nothing new is started after that. */
+  const aliveRef = useRef(true);
   const detailsTitleRef = useRef<HTMLHeadingElement>(null);
   const accessTitleRef = useRef<HTMLHeadingElement>(null);
 
@@ -201,8 +233,17 @@ export function PlEditor({
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
-  /* Stop any upload in flight if the editor goes away. */
-  useEffect(() => () => abortRef.current?.abort(), []);
+  /* If the editor goes away: stop any upload in flight, start nothing new,
+     and cancel what was staged but never saved. */
+  useEffect(() => {
+    const staged = stagedRef.current;
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      abortRef.current?.abort();
+      releaseStaged(staged);
+    };
+  }, []);
 
   /* Lock the page behind the full-page editor. */
   useEffect(() => {
@@ -302,8 +343,12 @@ export function PlEditor({
     });
   };
 
-  /* One file, browser → Storage → checked and registered. */
-  const uploadOne = async (id: string, role: PlFileRole, file: File): Promise<boolean> => {
+  /* One file, browser → Storage → checked and STAGED. Returns its upload id,
+     or null once it has shown why and released its own reservation. Nothing
+     is registered here: persist() saves every staged upload, the removals,
+     the fields and draft/published in ONE transaction (PL1 review round 2,
+     finding 2), so a failure part-way leaves the entry exactly as it was. */
+  const uploadOne = async (id: string, role: PlFileRole, file: File): Promise<string | null> => {
     const ticket = await beginUploadAction({
       entryId: id,
       role,
@@ -313,7 +358,11 @@ export function PlEditor({
     });
     if (!ticket.ok) {
       showError({ field: role, message: ticket.message });
-      return false;
+      return null;
+    }
+    if (!aliveRef.current) {
+      void cancelUploadAction({ uploadId: ticket.uploadId }).catch(() => undefined);
+      return null;
     }
     const controller = new AbortController();
     abortRef.current = controller;
@@ -328,33 +377,30 @@ export function PlEditor({
         onProgress: (sent, total) =>
           setUploads((u) => ({ ...u, [role]: { progress: total ? sent / total : 0 } })),
       });
+      if (!aliveRef.current) throw new UploadAbortedError();
+      const done = await finishUploadAction({ uploadId: ticket.uploadId, objectName: ticket.objectName });
+      if (!done.ok) {
+        /* The check usually released it already; releasing twice is harmless. */
+        await cancelUploadAction({ uploadId: ticket.uploadId }).catch(() => undefined);
+        showError({ field: role, message: done.message ?? UPLOAD_FAILED });
+        return null;
+      }
+      return ticket.uploadId;
     } catch (err) {
-      await cancelUploadAction({ uploadId: ticket.uploadId });
-      setUploads((u) => ({ ...u, [role]: null }));
-      if (err instanceof UploadAbortedError) return false;
+      await cancelUploadAction({ uploadId: ticket.uploadId }).catch(() => undefined);
+      if (err instanceof UploadAbortedError) return null;
       const tooLarge = err instanceof UploadHttpError && err.status === 413;
       showError({
         field: role,
         message: tooLarge
           ? "This file is larger than the storage limit allows. Raise the limit in Supabase Storage settings, or choose a smaller file."
-          : "The upload did not finish. Please choose the file again.",
+          : UPLOAD_FAILED,
       });
-      return false;
+      return null;
     } finally {
       abortRef.current = null;
+      setUploads((u) => ({ ...u, [role]: null }));
     }
-    const done = await finishUploadAction({ uploadId: ticket.uploadId, objectName: ticket.objectName });
-    setUploads((u) => ({ ...u, [role]: null }));
-    if (!done.ok) {
-      showError({ field: role, message: done.message ?? "The upload did not finish. Please choose the file again." });
-      return false;
-    }
-    setPending((p) => {
-      const next = { ...p };
-      delete next[role];
-      return next;
-    });
-    return true;
   };
 
   const persist = async (status: "draft" | "published") => {
@@ -375,10 +421,21 @@ export function PlEditor({
 
     setBusy(true);
     setError(null);
+    const savedKind: PlSavedKind =
+      status === "published" ? (live ? "changes" : "published") : "draft";
+    /* The uploads this attempt's save carries, for the lost-answer check. */
+    let carried: { role: PlFileRole; uploadId: string }[] = [];
+    /* The save registered them: they are files now, no longer staged. */
+    const registered = () => {
+      for (const c of carried) {
+        if (stagedRef.current[c.role]?.uploadId === c.uploadId) delete stagedRef.current[c.role];
+      }
+    };
     try {
       let id = entryId;
-      const roles = rolesFor(collection).filter((r) => {
-        if (!pending[r]) return false;
+      const allowed = rolesFor(collection);
+      const roles = UPLOAD_ORDER.filter((r) => {
+        if (!allowed.includes(r) || !pending[r]) return false;
         /* A film/exhibition file only matters when the source is an upload. */
         return r === "cover" || r === "promo" || v.source === "upload";
       });
@@ -390,9 +447,10 @@ export function PlEditor({
           values: v,
           status: "draft",
           remove: [],
+          uploads: [],
         });
         if (!created.ok || !created.id) {
-          showError({ field: created.field ?? null, message: created.message ?? "Something went wrong. Please try again." });
+          showError({ field: created.field ?? null, message: created.message ?? GENERIC_ERROR });
           return;
         }
         id = created.id;
@@ -409,23 +467,86 @@ export function PlEditor({
         }
       }
 
-      for (const role of roles) {
-        const ok = await uploadOne(id, role, pending[role] as File);
-        if (!ok) return;
-      }
+      /* Staged uploads this save will not carry (the source moved to a link,
+         say) are cancelled, so nothing is left behind. */
+      releaseStaged(
+        stagedRef.current,
+        (Object.keys(stagedRef.current) as PlFileRole[]).filter((r) => !roles.includes(r)),
+      );
 
+      /* Every new file first, checked and staged, the large one last. One
+         staged by an earlier attempt from this very file is used again. A
+         failure leaves the entry exactly as it was, and what is staged stays
+         staged for the retry. */
+      for (const role of roles) {
+        const file = pending[role] as File;
+        if (stagedRef.current[role]?.file === file) continue;
+        releaseStaged(stagedRef.current, [role]);
+        if (!aliveRef.current) return;
+        const uploadId = await uploadOne(id, role, file);
+        if (!uploadId) return;
+        stagedRef.current[role] = { file, uploadId };
+      }
+      if (!aliveRef.current) return;
+
+      /* ONE transaction registers the staged uploads, the removals, the
+         fields and draft/published. A live entry stays exactly as members
+         see it until this commits, even when it is being moved to draft. */
+      carried = roles.map((role) => ({
+        role,
+        uploadId: (stagedRef.current[role] as StagedUpload).uploadId,
+      }));
       const removeRoles = [...removed].filter((r) => !roles.includes(r));
-      const saved = await saveEntryAction({ id, collection, values: v, status, remove: removeRoles });
+      const saved = await saveEntryAction({
+        id,
+        collection,
+        values: v,
+        status,
+        remove: removeRoles,
+        uploads: carried.map((c) => c.uploadId),
+      });
       if (!saved.ok) {
-        showError({ field: saved.field ?? null, message: saved.message ?? "Something went wrong. Please try again." });
+        /* An upload the save refused is no good for a retry either: those
+           files start again. Any other refusal keeps them for the retry. */
+        if (saved.reason === "upload") releaseStaged(stagedRef.current);
+        showError({ field: saved.field ?? null, message: saved.message ?? GENERIC_ERROR });
         return;
       }
-      leave(status === "published" ? (live ? "changes" : "published") : "draft");
+      registered();
+      leave(savedKind);
+    } catch {
+      /* A dropped connection, or a server action that threw. If the save
+         carried uploads, ask whether they are still staged: the save
+         registers all of them or none, so none left means it went through. */
+      if (carried.length > 0) {
+        const check = await remainingUploadsAction({
+          uploadIds: carried.map((c) => c.uploadId),
+        }).catch(() => null);
+        if (check?.ok && check.remaining.length === 0) {
+          registered();
+          leave(savedKind);
+          return;
+        }
+        if (check?.ok) {
+          /* Forget any that are gone; keep the rest for the retry. */
+          const left = new Set(check.remaining);
+          for (const c of carried) {
+            if (!left.has(c.uploadId) && stagedRef.current[c.role]?.uploadId === c.uploadId) {
+              delete stagedRef.current[c.role];
+            }
+          }
+        }
+      }
+      showError({ field: null, message: GENERIC_ERROR });
     } finally {
       setBusy(false);
     }
   };
 
+  /* Moving a live entry to draft is ONE save, like any other: members keep
+     seeing the published version until it commits (new files included), and
+     never a half-changed one. To take an entry down at once, Unpublish on the
+     list does only that. */
   const saveDraft = () => {
     if (live) {
       setConfirm({
@@ -449,6 +570,8 @@ export function PlEditor({
       showError({ field: role, message: problem });
       return;
     }
+    /* A different file: whatever was staged for this role is not it. */
+    releaseStaged(stagedRef.current, [role]);
     setPending((p) => ({ ...p, [role]: file }));
     setRemoved((r) => {
       const next = new Set(r);
@@ -460,6 +583,7 @@ export function PlEditor({
   };
 
   const dropFile = (role: PlFileRole) => {
+    releaseStaged(stagedRef.current, [role]);
     setPending((p) => {
       const next = { ...p };
       delete next[role];

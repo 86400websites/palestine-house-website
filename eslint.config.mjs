@@ -26,6 +26,44 @@ const eslintConfig = [
       "test-results/**",
     ],
   },
+  {
+    // D-PL1-c (PL1, 2026-12-21): the Supabase secret key is read by ONE
+    // module, src/lib/program-library/privileged.ts, and only the two server
+    // modules that need it may import that module.
+    files: ["src/**/*.{ts,tsx,js,jsx,mjs}", "tests/**/*.{ts,tsx,js,mjs}", "scripts/**/*.{ts,js,mjs}"],
+    ignores: ["src/lib/program-library/file-access.ts", "src/lib/program-library/admin-actions.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              regex: "(^|/)privileged(\\.[cm]?[jt]sx?)?$",
+              message:
+                "privileged.ts holds the Supabase secret key (D-PL1-c): only file-access.ts and admin-actions.ts may import it.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["src/**/*.{ts,tsx,js,jsx,mjs}"],
+    ignores: ["src/lib/program-library/privileged.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "MemberExpression[property.name='SUPABASE_SECRET_KEY']",
+          message: "Only src/lib/program-library/privileged.ts reads SUPABASE_SECRET_KEY (D-PL1-c).",
+        },
+        {
+          selector: "MemberExpression[property.value='SUPABASE_SECRET_KEY']",
+          message: "Only src/lib/program-library/privileged.ts reads SUPABASE_SECRET_KEY (D-PL1-c).",
+        },
+      ],
+    },
+  },
 ];
 
 export default eslintConfig;

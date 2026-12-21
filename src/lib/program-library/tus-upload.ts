@@ -11,18 +11,29 @@
                  (the one-path token the server action minted)
      - metadata  bucketName, objectName, contentType, cacheControl
      - chunks    exactly 6 MB (Supabase requires it); the last may be smaller
-     - lifetime  the upload URL lasts 24 hours; the token 2 hours, so a
-                 401/403 mid-upload asks the server for a fresh token for the
-                 same reserved path (renewToken) and carries on from the
-                 server's offset, up to MAX_RENEWALS times
-   No secret is used or needed here: the token authorises this one reserved
-   path only, and Storage's insert policy re-checks is_admin() and the
-   reservation (0037). */
+
+   THE TOKEN IS THE AUTHORITY, and the server trusts nothing it carries.
+   Storage checked the admin's insert policy when the server minted the token;
+   from then until it expires the token authorises this one path, without
+   upsert, so it cannot overwrite an object that exists. The server records
+   the finished object's identity and checks it (admin-actions.ts, 0039).
+
+   LIFETIMES are hosted Storage settings this code does not assume. An expired
+   or rejected token comes back as 400 (or 401/403): Storage names the
+   signature or the "exp" claim in the body, and a HEAD has no body. On such a
+   refusal the client asks the server for a fresh token for the same reserved
+   path (renewToken, retried briefly if that call fails) and resumes from
+   Storage's own offset. A renewal is allowed only after progress since the
+   last one, so a refusal a fresh token does not cure ends the upload instead
+   of looping. No secret is used or needed here. */
 
 export const CHUNK_SIZE = 6 * 1024 * 1024;
 const RETRY_DELAYS_MS = [0, 1000, 3000, 5000, 10000, 20000];
-/* 2 hours a token: 12 renewals cover the upload URL's whole 24 hours. */
-const MAX_RENEWALS = 12;
+const RENEW_DELAYS_MS = [0, 2000, 5000, 10000];
+/* A ceiling only: the progress rule above is what stops a loop. */
+const MAX_RENEWALS = 1000;
+/* What Storage says when a token has expired or does not verify. */
+const TOKEN_REFUSAL = /signature|jwt|"exp"|exp" claim|token|expired/i;
 
 export type TusTicket = {
   bucket: string;
@@ -42,11 +53,23 @@ export type TusOptions = {
 };
 
 /* A refusal from Storage. 413 means the file is over the project's storage
-   limit (Free plan: 50 MB a file), which the editor says in plain words. */
+   limit (Free plan: 50 MB a file), which the editor says in plain words. The
+   body is kept (first 300 characters) only to recognise a token refusal; it
+   is never shown. */
 export class UploadHttpError extends Error {
-  constructor(public status: number) {
+  constructor(
+    public status: number,
+    public body = "",
+  ) {
     super(`http ${status}`);
   }
+}
+
+/* An expired or rejected upload token, which a fresh token may cure. */
+function tokenRefusal(err: unknown): boolean {
+  if (!(err instanceof UploadHttpError)) return false;
+  if (err.status === 401 || err.status === 403) return true;
+  return err.status === 400 && (err.body === "" || TOKEN_REFUSAL.test(err.body));
 }
 
 export class UploadAbortedError extends Error {
@@ -75,7 +98,7 @@ function baseHeaders(token: string): Record<string, string> {
   };
 }
 
-type XhrResult = { status: number; header: (name: string) => string | null };
+type XhrResult = { status: number; body: string; header: (name: string) => string | null };
 
 function send(
   method: string,
@@ -95,7 +118,13 @@ function send(
     signal.addEventListener("abort", abort, { once: true });
     xhr.onload = () => {
       signal.removeEventListener("abort", abort);
-      resolve({ status: xhr.status, header: (n) => xhr.getResponseHeader(n) });
+      let body = "";
+      try {
+        body = method === "HEAD" ? "" : (xhr.responseText ?? "").slice(0, 300);
+      } catch {
+        body = "";
+      }
+      resolve({ status: xhr.status, body, header: (n) => xhr.getResponseHeader(n) });
     };
     xhr.onerror = () => {
       signal.removeEventListener("abort", abort);
@@ -150,21 +179,42 @@ async function createUpload(opts: TusOptions, token: string): Promise<string> {
       ...baseHeaders(token),
       "Upload-Length": String(file.size),
       "Upload-Metadata": metadata,
+      /* The token decides (it was minted without upsert); this only says
+         the same, so no Storage version reads its absence as consent. */
       "x-upsert": "false",
     },
     null,
     signal,
   );
-  if (res.status !== 201) throw new UploadHttpError(res.status);
+  if (res.status !== 201) throw new UploadHttpError(res.status, res.body);
   return uploadUrlFrom(res.header("Location"));
 }
 
 async function currentOffset(url: string, token: string, signal: AbortSignal): Promise<number> {
   const res = await send("HEAD", url, baseHeaders(token), null, signal);
-  if (res.status !== 200 && res.status !== 204) throw new UploadHttpError(res.status);
+  if (res.status !== 200 && res.status !== 204) throw new UploadHttpError(res.status, res.body);
   const offset = Number(res.header("Upload-Offset"));
   if (!Number.isFinite(offset) || offset < 0) throw new Error("no offset");
   return offset;
+}
+
+/* A fresh token from the server. A thrown call (a dropped connection) or an
+   empty answer is tried again briefly before giving up. */
+async function freshToken(
+  renew: () => Promise<string | null>,
+  signal: AbortSignal,
+): Promise<string | null> {
+  for (const delay of RENEW_DELAYS_MS) {
+    if (delay) await wait(delay, signal);
+    try {
+      const token = await renew();
+      if (signal.aborted) throw new UploadAbortedError();
+      if (token) return token;
+    } catch (err) {
+      if (err instanceof UploadAbortedError || signal.aborted) throw new UploadAbortedError();
+    }
+  }
+  return null;
 }
 
 /* Upload the whole file. Resolves when Storage holds every byte; rejects with
@@ -205,7 +255,7 @@ export async function tusUpload(opts: TusOptions): Promise<void> {
           signal,
           (loaded) => onProgress(Math.min(file.size, start + loaded), file.size),
         );
-        if (res.status !== 204 && res.status !== 200) throw new UploadHttpError(res.status);
+        if (res.status !== 204 && res.status !== 200) throw new UploadHttpError(res.status, res.body);
         const next = Number(res.header("Upload-Offset"));
         offset = Number.isFinite(next) && next > start ? next : end;
         onProgress(offset, file.size);
@@ -214,20 +264,14 @@ export async function tusUpload(opts: TusOptions): Promise<void> {
       return;
     } catch (err) {
       if (err instanceof UploadAbortedError || signal.aborted) throw new UploadAbortedError();
-      /* An expired token: renew it for the same path and resume from the
-         server's own offset. Not counted as a retry. A refusal straight after
-         a renewal, with no bytes gained, is a real refusal: give up. */
-      if (
-        err instanceof UploadHttpError &&
-        (err.status === 401 || err.status === 403) &&
-        renewToken &&
-        renewals < MAX_RENEWALS &&
-        offset > renewedAt
-      ) {
+      /* An expired or rejected token: renew it for the same path and resume
+         from the server's own offset. Not counted as a retry. A refusal
+         straight after a renewal, with no bytes gained, is a real refusal:
+         it falls through to the rules below and ends the upload. */
+      if (tokenRefusal(err) && renewToken && renewals < MAX_RENEWALS && offset > renewedAt) {
         renewals += 1;
         renewedAt = offset;
-        const fresh = await renewToken();
-        if (signal.aborted) throw new UploadAbortedError();
+        const fresh = await freshToken(renewToken, signal);
         if (fresh) {
           token = fresh;
           resync = true;

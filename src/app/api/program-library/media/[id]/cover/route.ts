@@ -1,16 +1,15 @@
-import {
-  BUCKET,
-  notFoundResponse,
-  resolveFile,
-} from "@/lib/program-library/file-access";
+import { unstable_rethrow } from "next/navigation";
+import { notFoundResponse, resolveFile } from "@/lib/program-library/file-access";
 
 /* GET /api/program-library/media/{entryId}/cover?v=…
 
    An entry's cover photo, streamed SAME-ORIGIN so the page's <img> loads under
    the site's existing CSP (img-src 'self') with no new origin allowed. The
    same two checks as every other file (file-access.ts): an approved member
-   gets the cover of a published, visible entry; an admin gets any cover (the
-   management table shows drafts); everyone else gets the same 404.
+   gets the cover of a published, visible entry; an approved admin gets any
+   cover (the management table shows drafts); everyone else, including an
+   account on the admin roster that is not approved, gets the same 404. Any
+   failure is that 404 too.
 
    Caching: `private` only — never a shared or CDN cache, so one member's
    response can never be served to another person. ?v changes whenever the
@@ -27,34 +26,31 @@ export async function GET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const { id } = await params;
-  const resolved = await resolveFile(id, "cover");
-  if (!resolved || !IMAGE_TYPES.has(resolved.row.content_type)) {
-    return notFoundResponse();
-  }
-
-  const { data, error } = await resolved.supabase.storage
-    .from(BUCKET)
-    .createSignedUrl(resolved.row.storage_path, 60);
-  if (error || !data?.signedUrl) return notFoundResponse();
-
-  let upstream: Response;
   try {
-    upstream = await fetch(data.signedUrl, { cache: "no-store" });
-  } catch {
+    const { id } = await params;
+    const file = await resolveFile(id, "cover");
+    if (!file || !IMAGE_TYPES.has(file.contentType)) return notFoundResponse();
+
+    /* A 60-second URL used once, server-side, and never shown to the browser. */
+    const signed = await file.sign("inline");
+    if (!signed) return notFoundResponse();
+
+    const upstream = await fetch(signed, { cache: "no-store" });
+    if (!upstream.ok || !upstream.body) return notFoundResponse();
+
+    return new Response(upstream.body, {
+      status: 200,
+      headers: {
+        "Content-Type": file.contentType,
+        "Cache-Control": "private, max-age=300",
+        Vary: "Cookie",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Content-Disposition": "inline",
+        "X-Robots-Tag": "noindex, nofollow",
+      },
+    });
+  } catch (err) {
+    unstable_rethrow(err);
     return notFoundResponse();
   }
-  if (!upstream.ok || !upstream.body) return notFoundResponse();
-
-  return new Response(upstream.body, {
-    status: 200,
-    headers: {
-      "Content-Type": resolved.row.content_type,
-      "Cache-Control": "private, max-age=300",
-      Vary: "Cookie",
-      "Content-Security-Policy": "default-src 'none'; sandbox",
-      "Content-Disposition": "inline",
-      "X-Robots-Tag": "noindex, nofollow",
-    },
-  });
 }

@@ -5,15 +5,22 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { COLLECTIONS, type PlCollection } from "./collections";
 import { bytesMatchExtension, FILE_ROLES, ROLE_RULES, type PlFileRole } from "./files";
+import { attestationAvailable, attestUploadForCaller, type PlSealedCheck } from "./privileged";
 import type { PlActionResult, PlFormValues } from "./types";
 import { formatIssue, LIMITS, messageForPublishCode, publishIssue } from "./validation";
 
 /* Program Library admin writes (PL1-J/K).
 
    POSTURE — the same as every other admin write in this repo:
-     - the USER'S OWN session client, never a service key. Every action
-       re-checks the session and is_admin() here, and every RPC re-checks
-       is_admin() in the database (0037), so a non-admin fails closed twice.
+     - the USER'S OWN session client for every read and write. Every action
+       re-checks the session and program_library_is_admin() here (an admin AND
+       an approved account, 0039), and every RPC re-checks the same in the
+       database, so anyone else fails closed twice.
+     - ONE exception, owner-approved (D-PL1-c): the upload attestation
+       (attestUploadForCaller in privileged.ts, which finds the caller through
+       their own session and refuses anyone but an approved admin) runs with
+       the secret key, so that only this server, never an admin session
+       calling the database directly, can mark an upload as checked.
      - zod validates every input before anything is sent anywhere; the shared
        validation.ts rules run next (the editor ran them too), and 0037's
        CHECK constraints are the backstop under both.
@@ -23,19 +30,35 @@ import { formatIssue, LIMITS, messageForPublishCode, publishIssue } from "./vali
    LARGE FILES never pass through this function. A film can be many gigabytes
    and a Vercel function body tops out near 4.5 MB, so the browser uploads
    straight to private Storage with a resumable (TUS) upload, authorised by a
-   signed upload token this action mints for ONE reserved path. Storage's own
-   insert policy (program_library_insert_admin) re-checks is_admin() and that
-   the path was reserved. The admin's browser therefore learns the bucket and
-   that one opaque path, as a resumable upload requires; a member's never does.
+   signed upload token this action mints for ONE reserved path. Storage checks
+   the insert policy (program_library_insert_admin: an approved admin, and a
+   reserved path not yet sealed) when the token is MINTED; from then until it
+   expires the token itself is the authority, and it is never minted with
+   upsert, so it cannot overwrite an object that exists. The token is not
+   what makes the bytes trustworthy: the object's IDENTITY is. The seal
+   records the object's id and version, and the accept, the save and every
+   download refuse any other object (0039). The admin's browser learns the
+   bucket and that one opaque path, as a resumable upload requires; a
+   member's never does.
 
-   THE REPLACEMENT CONTRACT ("never destroy a working file first"):
+   THE REPLACEMENT CONTRACT ("never destroy a working file first"; PL1 review
+   round 2, findings 2 and 4):
      1. reserve a NEW path (begin) — the current file is untouched;
      2. upload the bytes to it;
-     3. check them (finish: the size the database reserved, and the first bytes
-        match the format) — a bad file is removed and the current one stays;
-     4. register it — ONE statement repoints the entry's file row;
-     5. only THEN delete the old object. If that delete fails, the residue is
-        unreferenced bytes that nothing can reach, never a broken download. */
+     3. check them (finish): SEAL the upload (the object exists with the
+        reserved size; its identity is recorded and the path closes to further
+        writes), read its first bytes and match them to the format, then
+        ACCEPT it. A bad file is removed and the current one stays. Nothing a
+        member can see has changed yet: the upload is only STAGED;
+     4. the entry's save registers every staged upload, the removals, the
+        fields and draft/published in ONE database transaction, and refuses
+        an upload that is not accepted or whose object changed since sealing;
+     5. only THEN delete the old objects. If that delete fails, the residue is
+        unreferenced bytes that nothing can reach, never a broken download,
+        and the 24-hour orphan sweep removes it.
+   If an upload or the save fails, the entry stays exactly as it was. The
+   editor keeps what it staged so a retry does not send the bytes again, and
+   cancels it when the admin changes that file or leaves without saving. */
 
 const GENERIC = "Something went wrong. Please try again.";
 const EXPIRED = "Your session expired — sign in again.";
@@ -50,31 +73,43 @@ const OBJECT_RE =
   /^entries\/[0-9a-f-]{36}\/(cover|promo|film|exhibition)\/[0-9a-f-]{36}\.(jpg|png|webp|pdf|zip|docx|mp4|webm|mov)$/;
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
-type Guard = { ok: true; supabase: Supabase } | { ok: false; message: string };
+type Guard =
+  | { ok: true; supabase: Supabase; userId: string }
+  | { ok: false; message: string };
 
+/* An admin AND an approved account (PL1 review round 2, finding 1). */
 async function adminGuard(): Promise<Guard> {
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) return { ok: false, message: EXPIRED };
-  const { data: isAdmin } = await supabase.rpc("is_admin");
-  if (isAdmin !== true) return { ok: false, message: GENERIC };
-  return { ok: true, supabase };
+  const { data: allowed } = await supabase.rpc("program_library_is_admin");
+  if (allowed !== true) return { ok: false, message: GENERIC };
+  return { ok: true, supabase, userId: user.id };
 }
 
 function revalidateLibrary() {
   for (const path of LIBRARY_PATHS) revalidatePath(path, "layout");
 }
 
-/* Best effort: a failed delete leaves unreferenced, unreachable bytes. */
+/* Best effort: a failed delete leaves unreferenced, unreachable bytes, which
+   the 24-hour orphan sweep (admin_claim_stale_…) removes later. Storage
+   skips, without an error, any object it will not delete, so the count is
+   compared too. Counts only in the log: never a path. */
 async function removeObjects(supabase: Supabase, paths: (string | null | undefined)[]) {
   const list = paths.filter((p): p is string => typeof p === "string" && OBJECT_RE.test(p));
   if (list.length === 0) return;
   try {
-    await supabase.storage.from(BUCKET).remove(list);
+    const { data, error } = await supabase.storage.from(BUCKET).remove(list);
+    const removed = Array.isArray(data) ? data.length : 0;
+    if (error || removed < list.length) {
+      console.warn(
+        `[program-library] removed ${removed} of ${list.length} object(s); the rest wait for the orphan sweep`,
+      );
+    }
   } catch {
-    /* inert residue; see the contract above */
+    console.warn(`[program-library] removing ${list.length} object(s) failed; they wait for the orphan sweep`);
   }
 }
 
@@ -111,6 +146,9 @@ const saveSchema = z.object({
   values: valuesSchema,
   status: z.enum(["draft", "published"]),
   remove: z.array(z.enum(FILE_ROLES as [PlFileRole, ...PlFileRole[]])).max(4),
+  /* Uploads this editor checked and staged (finishUploadAction), registered
+     by the same transaction as everything else. */
+  uploads: z.array(uuid).max(4).default([]),
 });
 
 export type PlSaveInput = z.input<typeof saveSchema>;
@@ -142,6 +180,9 @@ function toFields(v: PlFormValues) {
    never passed through: no SQL text reaches the browser. */
 function refusal(collection: PlCollection, error: { code?: string; message?: string }): PlActionResult {
   const msg = error.message ?? "";
+  if (error.code === "22023" && msg.startsWith("upload not ready")) {
+    return { ok: false, message: UPLOAD_FAILED, reason: "upload" };
+  }
   if (error.code === "22023" && msg.startsWith("not ready: ")) {
     const issue = messageForPublishCode(collection, msg.slice("not ready: ".length).trim());
     return { ok: false, message: issue.message, field: issue.field };
@@ -158,7 +199,7 @@ function refusal(collection: PlCollection, error: { code?: string; message?: str
 export async function saveEntryAction(input: PlSaveInput): Promise<PlActionResult> {
   const parsed = saveSchema.safeParse(input);
   if (!parsed.success) return { ok: false, message: GENERIC };
-  const { id, collection, values, status, remove } = parsed.data;
+  const { id, collection, values, status, remove, uploads } = parsed.data;
 
   const issue =
     status === "published"
@@ -175,6 +216,7 @@ export async function saveEntryAction(input: PlSaveInput): Promise<PlActionResul
     p_fields: toFields(values),
     p_status: status,
     p_remove: remove,
+    p_uploads: uploads,
   });
   if (error) return refusal(collection, error);
 
@@ -253,8 +295,14 @@ export async function beginUploadAction(
   if (!guard.ok) return { ok: false, message: guard.message };
   const { supabase } = guard;
 
-  /* Housekeeping first: reservations older than a day can no longer finish
-     (the resumable upload URL expires), so release them and their bytes. */
+  /* Without the secret key no upload can be checked, so none could ever be
+     saved: say so now, before the browser sends any bytes. */
+  if (!attestationAvailable()) return { ok: false, message: GENERIC };
+
+  /* Housekeeping first: open reservations older than a day can no longer
+     finish (the resumable upload URL expires), staged uploads a day after
+     they were checked, and orphaned objects a day old: release them and
+     their bytes. */
   const { data: stale } = await supabase.rpc("admin_claim_stale_program_library_uploads");
   if (Array.isArray(stale)) await removeObjects(supabase, stale as string[]);
 
@@ -274,6 +322,8 @@ export async function beginUploadAction(
     return { ok: false, message: GENERIC };
   }
 
+  /* Never with upsert: the token may only create the object, not overwrite
+     one. (Storage reads upsert from the token, not from the upload.) */
   const { data: signed, error: signErr } = await supabase.storage
     .from(BUCKET)
     .createSignedUploadUrl(row.storage_path);
@@ -299,9 +349,11 @@ const finishSchema = z.object({
 
 type Reserved = { path: string; role: PlFileRole; ext: string };
 
-/* A pending upload's reserved path, role and extension (0038), or null when
-   it is unknown, already finished or cancelled. Server-only: the editor gets
-   no more than beginUploadAction already gave it. */
+/* A pending upload's reserved path, role and extension (0038, restated in
+   0039), or null when it is unknown, already sealed, saved or cancelled.
+   Server-only: the editor gets no more than beginUploadAction already gave
+   it. A sealed upload is not returned, so it can be neither renewed nor
+   checked twice. */
 async function reservedUpload(supabase: Supabase, uploadId: string): Promise<Reserved | null> {
   const { data, error } = await supabase.rpc("admin_get_program_library_upload", {
     p_upload_id: uploadId,
@@ -317,9 +369,11 @@ async function reservedUpload(supabase: Supabase, uploadId: string): Promise<Res
 const renewSchema = z.object({ uploadId: uuid });
 
 /* A fresh upload token for the SAME reserved path, for a long upload whose
-   2-hour token ran out mid-way (finding 3). The resumable upload itself
-   lasts 24 hours, so the bytes already sent are kept. Returns null when the
-   reservation is gone; the editor then gives up as before. */
+   token ran out mid-way (round 1, finding 3). How long a token lives is a
+   hosted Storage setting, so the editor asks whenever Storage refuses one;
+   the bytes already sent stay for as long as the resumable upload URL lives.
+   Returns null once the reservation is sealed, saved, cancelled or claimed;
+   the editor then gives up. */
 export async function renewUploadTokenAction(
   input: z.input<typeof renewSchema>,
 ): Promise<{ token: string } | null> {
@@ -336,23 +390,56 @@ export async function renewUploadTokenAction(
   return { token: data.token };
 }
 
-/* The first kilobyte of the uploaded object, read back as the admin. */
-async function headBytes(supabase: Supabase, objectName: string): Promise<Uint8Array | null> {
-  const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(objectName, 60);
-  if (error || !data?.signedUrl) return null;
+const HEAD_BYTES = 1024;
+const HEAD_RETRY_MS = [0, 500, 1500];
+
+/* Up to the first `limit` bytes of a response, then stop reading: even a
+   server that ignored the Range header never sends a film through here. */
+async function firstBytes(res: Response, limit: number): Promise<Uint8Array> {
+  const out = new Uint8Array(limit);
+  let have = 0;
+  const reader = res.body?.getReader();
+  if (!reader) return out.slice(0, 0);
   try {
-    const res = await fetch(data.signedUrl, {
-      headers: { Range: "bytes=0-1023" },
-      cache: "no-store",
-    });
-    if (!res.ok) return null;
-    const buf = new Uint8Array(await res.arrayBuffer());
-    return buf.slice(0, 1024);
-  } catch {
-    return null;
+    while (have < limit) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const take = Math.min(value.length, limit - have);
+      out.set(value.subarray(0, take), have);
+      have += take;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
   }
+  return out.slice(0, have);
 }
 
+/* The first kilobyte of the uploaded object, read back as the admin, with a
+   short retry for a transient miss. Read between the seal and the accept,
+   and the accept proves the object did not change in between (every write
+   gives it a new version), so these are the sealed bytes. */
+async function headBytes(supabase: Supabase, objectName: string): Promise<Uint8Array | null> {
+  for (const delay of HEAD_RETRY_MS) {
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(objectName, 60);
+    if (error || !data?.signedUrl) continue;
+    try {
+      const res = await fetch(data.signedUrl, {
+        headers: { Range: `bytes=0-${HEAD_BYTES - 1}` },
+        cache: "no-store",
+      });
+      if (!res.ok) continue;
+      const head = await firstBytes(res, HEAD_BYTES);
+      if (head.length > 0) return head;
+    } catch {
+      /* try again */
+    }
+  }
+  return null;
+}
+
+/* Check one finished upload and STAGE it. Nothing is registered here: the
+   entry's save does that, in one transaction (see the contract above). */
 export async function finishUploadAction(
   input: z.input<typeof finishSchema>,
 ): Promise<PlActionResult> {
@@ -384,34 +471,52 @@ export async function finishUploadAction(
      release the reservation, and touch nothing else. */
   if (objectName !== path) return abandon(UPLOAD_FAILED);
 
-  const head = await headBytes(supabase, path);
-  if (!head) return abandon(UPLOAD_FAILED);
-  if (!bytesMatchExtension(ext, head)) {
+  /* 1. Seal (service-only): the object is at the reserved path with the
+        reserved size; its id and version are recorded, and no admin session
+        may write that path again.
+     2. The sealed bytes really are the format their extension claims.
+     3. Accept (service-only): the object is still the one that was sealed.
+        Only an accepted upload can be saved, so a direct database call
+        cannot register bytes this server never checked. */
+  const attested = await attestUploadForCaller(uploadId, async (): Promise<PlSealedCheck> => {
+    const head = await headBytes(supabase, path);
+    if (!head) return "unreadable";
+    return bytesMatchExtension(ext, head) ? "ok" : "mismatch";
+  });
+  if (!attested.ok) {
     return abandon(
-      role === "cover"
-        ? "Use a JPG, PNG or WebP under 8 MB."
-        : `That file is not a real ${ext.toUpperCase()} file. Please check it and choose it again.`,
+      attested.reason !== "mismatch"
+        ? UPLOAD_FAILED
+        : role === "cover"
+          ? "Use a JPG, PNG or WebP under 8 MB."
+          : `That file is not a real ${ext.toUpperCase()} file. Please check it and choose it again.`,
     );
   }
 
-  const { data, error } = await supabase.rpc("admin_finish_program_library_upload", {
-    p_upload_id: uploadId,
-  });
-  const row = (Array.isArray(data) ? data[0] : null) as
-    | { old_path: string | null; storage_path: string }
-    | null;
-  if (error || !row) {
-    if (error?.code === "P0002") return { ok: false, message: UPLOAD_FAILED, field: role };
-    return abandon(UPLOAD_FAILED);
-  }
-
-  /* Registered: the entry now points at the new file. Only now is the old
-     object deleted. */
-  if (row.old_path && row.old_path !== row.storage_path) {
-    await removeObjects(supabase, [row.old_path]);
-  }
-  revalidateLibrary();
+  /* Staged, not registered: nothing a member can see has changed. */
   return { ok: true, message: null };
+}
+
+const remainingSchema = z.object({ uploadIds: z.array(uuid).max(4) });
+
+/* After a save whose answer never arrived: which of the uploads it carried
+   are still only staged? The save registers all of them or none, so "none"
+   means it went through and "all" means it did not. */
+export async function remainingUploadsAction(
+  input: z.input<typeof remainingSchema>,
+): Promise<{ ok: true; remaining: string[] } | { ok: false }> {
+  const parsed = remainingSchema.safeParse(input);
+  if (!parsed.success) return { ok: false };
+  const guard = await adminGuard();
+  if (!guard.ok) return { ok: false };
+  const { data, error } = await guard.supabase.rpc("admin_remaining_program_library_uploads", {
+    p_upload_ids: parsed.data.uploadIds,
+  });
+  if (error || !Array.isArray(data)) return { ok: false };
+  return {
+    ok: true,
+    remaining: (data as unknown[]).filter((v): v is string => typeof v === "string"),
+  };
 }
 
 const cancelSchema = z.object({ uploadId: uuid });

@@ -136,4 +136,7 @@ export type PlActionResult = {
   /* The field the message is about, so the editor can focus it. */
   field?: PlFieldKey | PlFileRole | "category";
   id?: string;
+  /* "upload": the save refused a staged upload (no longer staged, or its
+     object changed), so the editor starts those files again. */
+  reason?: "upload";
 };

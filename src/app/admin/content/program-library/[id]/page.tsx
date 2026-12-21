@@ -1,13 +1,13 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { isAdmin } from "@/lib/auth/profile";
+import { isProgramLibraryAdmin } from "@/lib/program-library/admin-gate";
 import { getAdminCategories, getAdminEntry } from "@/lib/program-library/data";
 import { isUuid } from "@/lib/program-library/file-access";
 import { PlEditor } from "@/components/program-library/pl-editor";
 
 /* /admin/content/program-library/{id} — edit an entry (PL1-K).
-   Gate first; then the entry is read through the is_admin()-gated
-   admin_get_program_library_entry(). An unknown id is a 404. ?publish=1 comes
+   Gate first (an admin AND approved); then the entry is read through
+   admin_get_program_library_entry(), gated the same way in the database. An unknown id is a 404. ?publish=1 comes
    from "Publish" on the list for an entry that is not ready: the editor opens
    on what is missing. */
 
@@ -19,7 +19,7 @@ type Props = {
 };
 
 export default async function ProgramLibraryEditPage({ params, searchParams }: Props) {
-  if (!(await isAdmin())) notFound();
+  if (!(await isProgramLibraryAdmin())) notFound();
 
   const { id } = await params;
   if (!isUuid(id)) notFound();

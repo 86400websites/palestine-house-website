@@ -5,6 +5,17 @@
 -- true AFTER the migration (before it, the 0037 rows read false — that is the
 -- "not yet applied" signal, not a failure). Aggregates are used throughout so
 -- an absent object yields ok = false rather than no row.
+--
+-- ABSENCE-SAFE (PL1 review round 2, finding 5): every check below parses and
+-- runs whether or not 0037's objects exist, so the same file answers "not yet
+-- applied" before the migration and "gone" after its down. Checks 1–7 read the
+-- catalog only. Checks 8 and 9 read 0037's own tables and function, so they
+-- reach them through query_to_xml (VOLATILE, never planned ahead) and only
+-- when to_regclass / to_regprocedure finds them; otherwise ok = false.
+--
+-- After 0039 (review round 2) the library's final shape has FOUR storage
+-- policies, not five, and no member policy: check 5 below then reads false by
+-- design. Run 0039_verify_PROD_safe_readonly.sql, which checks the final shape.
 
 -- 1. The four tables exist with RLS on and NO policies (default-deny).
 select '1 tables RLS-on' as check,
@@ -65,17 +76,42 @@ where n.nspname = 'public'
 
 -- 8. Preset categories: 6 · 7 · 10 · 8 · 9 (custom ones may add to these).
 select '8 preset categories' as check,
-       string_agg(collection || '=' || n, ', ' order by collection) as counts,
-       bool_and(n >= case collection when 'films' then 6 when 'exhibitions' then 7
-                      when 'artists' then 10 when 'speakers' then 8 when 'others' then 9 end)
-       and count(*) = 5 as ok
-from (select collection, count(*) as n from public.program_library_categories group by collection) t;
+       x.counts,
+       coalesce(x.ok, false) as ok
+from (
+  select
+    case when to_regclass('public.program_library_categories') is not null then
+      (xpath('/row/counts/text()', query_to_xml($q$
+         select string_agg(collection || '=' || n, ', ' order by collection) as counts
+         from (select collection, count(*) as n
+               from public.program_library_categories group by collection) t
+       $q$, false, true, '')))[1]::text
+    end as counts,
+    case when to_regclass('public.program_library_categories') is not null then
+      (xpath('/row/ok/text()', query_to_xml($q$
+         select (bool_and(n >= case collection when 'films' then 6 when 'exhibitions' then 7
+                                when 'artists' then 10 when 'speakers' then 8 when 'others' then 9 end)
+                 and count(*) = 5) as ok
+         from (select collection, count(*) as n
+               from public.program_library_categories group by collection) t
+       $q$, false, true, '')))[1]::text::boolean
+    end as ok
+) x;
 
 -- 9. Data integrity: no published entry is incomplete (should always be 0).
 select '9 no incomplete published entries' as check,
-       count(*) filter (where e.is_published and not public._program_library_visible(e.id)) as published_but_hidden,
-       (count(*) filter (where e.is_published and not public._program_library_visible(e.id)) = 0) as ok
-from public.program_library_entries e;
+       x.published_but_hidden,
+       coalesce(x.published_but_hidden = 0, false) as ok
+from (
+  select
+    case when to_regclass('public.program_library_entries') is not null
+          and to_regprocedure('public._program_library_visible(uuid)') is not null then
+      (xpath('/row/n/text()', query_to_xml($q$
+         select count(*) filter (where e.is_published and not public._program_library_visible(e.id)) as n
+         from public.program_library_entries e
+       $q$, false, true, '')))[1]::text::bigint
+    end as published_but_hidden
+) x;
 
 -- 10. The toolkit is untouched: proof-number population unchanged (83 coded
 --     private templates, excluding the Overviews).

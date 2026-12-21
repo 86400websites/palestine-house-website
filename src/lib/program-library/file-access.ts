@@ -1,24 +1,26 @@
 import "server-only";
-import { createClient } from "@/lib/supabase/server";
-import { isFileRole, safeDownloadName, type PlFileRole } from "./files";
+import { resolveCallerFile, type PlCallerFile } from "./privileged";
 
 /* Program Library file access (PL1), for the gated route handlers under
    /api/program-library. Nothing here is reachable from the client: the
    browser only ever holds /api/program-library/... URLs.
 
-   Every request is decided TWICE, as the caller, never with a service key:
-     1. get_program_library_file() returns a row only to an admin, or to an
-        APPROVED member for the current file of a PUBLISHED, VISIBLE entry
-        (0037). Pending, declined and anonymous callers get nothing.
-     2. Storage then signs or serves the object only if its own policy agrees
-        (program_library_select_approved / _select_admin) — the same rule,
-        enforced again at the storage layer.
-   Unpublishing an entry therefore cuts access on the very next request: there
-   is no long-lived URL to outlive it. A signed URL lives 60 seconds, and only
-   for the request that asked for it. */
-
-export const BUCKET = "program-library";
-export const SIGNED_URL_TTL_SECONDS = 60;
+   Every request is decided under the CALLER'S OWN SESSION first (PL1 review
+   round 2, finding 3; D-PL1-c; privileged.ts):
+     1. program_library_file_allowed() answers yes only for an approved admin,
+        or an APPROVED member asking for the current file of a PUBLISHED,
+        VISIBLE entry (0039). It returns a bare yes or no: no path, no file
+        metadata. Pending, declined and anonymous callers get no.
+     2. Only then is the object named, by a service-only function that
+        re-checks the same rule for the same user id (so an unpublish between
+        the two calls still wins) and that the object is the very one whose
+        bytes were checked at upload.
+   The signed URL is minted for this one request, for that exact object
+   version, and works for 60 seconds. Members hold no Storage permission on
+   the bucket, so they cannot read a path, list the bucket or sign a longer
+   link themselves, and unpublishing stops new links on the very next
+   request. (A link already opened may replay from Storage's CDN until the
+   file is replaced or removed: D-PL1-e, an accepted risk.) */
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -26,13 +28,7 @@ export function isUuid(value: string): boolean {
   return UUID_RE.test(value);
 }
 
-export type PlFileRow = {
-  storage_path: string;
-  file_name: string;
-  file_ext: string;
-  content_type: string;
-  byte_size: number;
-};
+export type PlFileRow = PlCallerFile;
 
 /* Responses from these routes must never be stored by a shared cache, and a
    member's browser must not reuse one after their access changes. */
@@ -42,50 +38,16 @@ export const NO_STORE = {
 } as const;
 
 export function notFoundResponse(): Response {
-  /* One answer for "no such file", "not published", "not approved" and "not
-     signed in", so a probe learns nothing about which it was. */
+  /* One answer for "no such file", "not published", "not approved", "not
+     signed in" and "something failed", so a probe learns nothing about
+     which it was. */
   return new Response("Not found", {
     status: 404,
     headers: { ...NO_STORE, "Content-Type": "text/plain; charset=utf-8" },
   });
 }
 
-export async function resolveFile(
-  entryId: string,
-  role: string,
-): Promise<{ supabase: Awaited<ReturnType<typeof createClient>>; row: PlFileRow } | null> {
-  if (!isUuid(entryId) || !isFileRole(role)) return null;
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return null;
-
-  const { data, error } = await supabase.rpc("get_program_library_file", {
-    p_entry_id: entryId,
-    p_role: role satisfies PlFileRole,
-  });
-  if (error || !Array.isArray(data) || data.length === 0) return null;
-  return { supabase, row: data[0] as PlFileRow };
-}
-
-/* A fresh 60-second signed URL for one request. `download` asks Storage to
-   send Content-Disposition: attachment with a clean file name; without it the
-   browser shows the file inline (the PDF preview). */
-export async function signedUrlFor(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-  row: PlFileRow,
-  disposition: "attachment" | "inline",
-): Promise<string | null> {
-  const { data, error } = await supabase.storage
-    .from(BUCKET)
-    .createSignedUrl(
-      row.storage_path,
-      SIGNED_URL_TTL_SECONDS,
-      disposition === "attachment"
-        ? { download: safeDownloadName(row.file_name, row.file_ext) }
-        : undefined,
-    );
-  if (error || !data?.signedUrl) return null;
-  return data.signedUrl;
+/* The file, if the signed-in caller may have it; null otherwise. */
+export function resolveFile(entryId: string, role: string): Promise<PlFileRow | null> {
+  return resolveCallerFile(entryId, role);
 }

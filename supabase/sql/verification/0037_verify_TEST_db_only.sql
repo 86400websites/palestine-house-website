@@ -1,6 +1,11 @@
 -- 0037_verify_TEST_db_only.sql
 -- PL1 (Program Library) · 2026-12-21
 --
+-- SUPERSEDED BY 0039_verify_TEST_db_only.sql once 0039 is applied. This probe
+-- describes the 0037 shape (member storage policy, get_program_library_file,
+-- admin_finish), which 0039 removes; on a database with 0039 it reports BAD
+-- rows by design. Run it only between 0037 and 0039, or after 0039's down.
+--
 -- TEST ONLY. Role-simulation probes for 0037, written in the PP8 style: the
 -- whole block runs inside one DO statement that ends with RAISE EXCEPTION, so
 -- every write it makes is rolled back and nothing persists. The result is the
