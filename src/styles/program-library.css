@@ -886,6 +886,11 @@
   width: 20px;
   height: 20px;
 }
+/* In a table row the actions column shrinks to its content (width: 1%), so a
+   wrapping row would stack one icon per line: keep the links on one line. */
+.pl-row-actions .pl-networks {
+  flex-wrap: nowrap;
+}
 .pl-monogram {
   display: grid;
   place-items: center;
@@ -1078,6 +1083,11 @@
   .pl-row-facts small:first-child::before {
     content: "";
   }
+  /* The facts run inline here; the phone link keeps its own line so it
+     never runs into the city before it. */
+  .pl .pl-row-facts .pl-phone {
+    display: flex;
+  }
   .pl-row-facts {
     font-size: 13.5px;
   }
@@ -1256,7 +1266,8 @@
   .pl-directory tbody tr {
     padding: 13px;
   }
-  .pl-row-actions .pl-icon {
+  /* The buttons' icons only: a contact's links are nothing but icons. */
+  .pl .pl-row-actions :is(.pl-btn, .pl-outline) .pl-icon {
     display: none;
   }
   .pl .pl-row-actions :is(.pl-btn, .pl-outline) {
