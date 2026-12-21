@@ -62,6 +62,13 @@ drop table if exists public.program_library_files;
 drop table if exists public.program_library_entries;
 drop table if exists public.program_library_categories;
 
+-- Supabase blocks direct DELETEs on storage tables (storage.protect_delete)
+-- to stop SQL orphaning Storage bytes. That cannot happen here: the guard at
+-- the top refused unless the bucket holds no objects, so this removes an
+-- EMPTY bucket row only. The switch is SET LOCAL: it ends with this
+-- transaction. (Found by the TEST rehearsal, 2026-12-21: without it the down
+-- failed with 42501 and rolled back whole.)
+set local storage.allow_delete_query = 'true';
 delete from storage.buckets where id = 'program-library';
 
 commit;
