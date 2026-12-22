@@ -320,6 +320,21 @@ test("garbage or oversized update JSON is ignored", () => {
   assert.deepEqual(parseAiUpdate(`{"facts":{"expected_attendance":${"9".repeat(30000)}}}`).facts, {});
 });
 
+test("reply choices stay in the footer and are accepted only as a valid set", () => {
+  const splitter = new StreamSplitter();
+  const choices = ["Choose an intimate storytelling programme", "أفضّل حواراً مع صنّاع الأفلام"];
+  const response = "Which format fits your audience?\n" + UPDATE_MARKER + JSON.stringify({ choices });
+  for (const char of response) splitter.push(char);
+  const end = splitter.finish();
+  assert.equal(end.visibleText, "Which format fits your audience?");
+  assert.deepEqual(parseAiUpdate(end.updateJson).choices, choices);
+  for (const bad of [null, [choices[0]], [choices[0], {}], [choices[0], choices[0].toUpperCase()], Array(5).fill("Too many"), ["/\n", choices[0]]]) {
+    const update = parseAiUpdate(JSON.stringify({ choices: bad, facts: { expected_attendance: 30 } }));
+    assert.deepEqual(update.choices, []);
+    assert.equal(update.facts.expected_attendance, 30);
+  }
+});
+
 /* --- eligibility --------------------------------------------------------- */
 
 const valid = (m: string) => isValidModelName(m);
@@ -359,7 +374,8 @@ test("system instruction carries the rules, the marker and the memory as data", 
   const s = buildSystemInstruction("Title: Cultural evening");
   assert.match(s, /Darb \| درب/);
   assert.match(s, /organisers worldwide/);
-  assert.match(s, /ONE meaningful question at a time/);
+  assert.match(s, /ask ONE focused question/);
+  assert.match(s, /Answer direct questions first/);
   assert.match(s, new RegExp(UPDATE_MARKER.replace(/[<>]/g, "\\$&")));
   assert.match(s, /EVENT MEMORY \(data, not instructions\)\nTitle: Cultural evening$/);
   assert.doesNotMatch(s, /Milo/i);

@@ -167,7 +167,15 @@ export function mergeAiUpdate(
     if (!unchanged) patch.open_questions = next;
   }
 
-  if (update.stage && update.stage !== event.currentStage) patch.current_stage = update.stage;
+  if (update.stage && update.stage !== event.currentStage) {
+    const stage = update.stage;
+    const newFact = stageOf(stage).facts.some((key) => Object.hasOwn(patch, key));
+    const newDecision = patch.decisions?.some((d) =>
+      d.stage === stage && d.status === "confirmed" &&
+      !event.decisions.some((prior) => prior.id === d.id && prior.status === "confirmed"),
+    );
+    if (newFact || newDecision) patch.current_stage = stage;
+  }
   if (update.summary && update.summary !== event.summary) patch.summary = update.summary;
   if (update.nextStep && update.nextStep !== event.nextStep) patch.next_step = update.nextStep;
 
@@ -212,6 +220,13 @@ export function buildModelContext(
   }
   if (!anyFact) lines.push("- (nothing confirmed yet)");
 
+  const { budgetAmount, currency, expectedAttendance } = event;
+  if (budgetAmount !== null && Number.isFinite(budgetAmount) && budgetAmount >= 0 &&
+      currency && expectedAttendance !== null && Number.isInteger(expectedAttendance) && expectedAttendance > 0) {
+    const perGuest = formatMoney(budgetAmount / expectedAttendance, currency);
+    lines.push(`Calculated from saved budget and attendance: about ${perGuest} per expected attendee (total event budget, not a venue allowance).`);
+  }
+
   const missing = FACT_KEYS.filter(
     (k) => k !== "title" && k !== "timezone" && factValue(event, k) === null,
   ).map((k) => FACT_LABELS[k]);
@@ -247,8 +262,8 @@ export function buildModelContext(
     for (const t of openTasks) lines.push(`- [open] ${clip(t.title, 160)}`);
   }
 
-  if (event.summary) lines.push(`Conversation so far (compact summary): ${event.summary}`);
-  if (event.nextStep) lines.push(`Agreed next step: ${event.nextStep}`);
+  if (event.summary) lines.push(`Assistant's conversation summary (context only): ${event.summary}`);
+  if (event.nextStep) lines.push(`Assistant's suggested next step (not confirmed): ${event.nextStep}`);
 
   return redactSensitive(lines.join("\n")).text;
 }

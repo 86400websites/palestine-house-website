@@ -893,6 +893,39 @@
 .pw-root .pe-ideas-toggle::marker { content: ""; }
 .pw-root .pe-ideas-toggle:hover, .pw-root .pe-context-options[open] .pe-ideas-toggle { background: var(--pe-sage); }
 .pw-root .pe-ideas-toggle svg { flex: none; color: var(--pe-copper-dark); }
+.pw-root .pe-reply-choices { display: grid; gap: 6px; width: 100%; margin-block-start: 4px; }
+.pw-root .pe-reply-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--pe-rule);
+  border-radius: 10px;
+  background: var(--pe-paper);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.pw-root .pe-reply-letter {
+  flex: none;
+  width: 24px;
+  border-radius: 6px;
+  background: var(--pe-sage);
+  color: var(--pe-deep);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+}
+.pw-root .pe-reply-other {
+  justify-self: start;
+  min-height: 44px;
+  padding-inline: 12px;
+  color: var(--pe-deep);
+  text-align: start;
+}
+.pw-root :is(.pe-reply-choice, .pe-reply-other):hover { background: var(--pe-sage); }
+.pw-root :is(.pe-reply-choice, .pe-reply-other):focus-visible { outline: 2px solid var(--pe-deep); outline-offset: 2px; }
 .pw-root .pe-copy-response {
   display: inline-flex;
   gap: 5px;

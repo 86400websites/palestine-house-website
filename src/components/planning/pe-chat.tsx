@@ -9,7 +9,8 @@ import { AI_CONSENT_POINTS, DARB_NAME } from "@/lib/planning/copy";
 import { StarMark } from "@/components/shared/ornament";
 import { PeStarterOptions, PeWelcome } from "./pe-welcome";
 import { detectSensitive, SENSITIVE_LABELS } from "@/lib/planning/redact";
-import { stageOf } from "@/lib/planning/stages";
+import { PLAN_SECTION_KEYS, PLAN_SECTION_LABELS, stageOf } from "@/lib/planning/stages";
+import type { PlanningEvent } from "@/lib/planning/types";
 import { usePwToast } from "@/components/workspace-v2/pw-toast";
 import { useWorkspace, type UiMessage } from "./pe-workspace-context";
 import { PeDialog, PeRichText, newClientId, textDir } from "./pe-primitives";
@@ -60,6 +61,7 @@ export function PeChat() {
 
   const runReply = React.useCallback(
     async (userClientId: string, replyClientId: string, text: string) => {
+      if (abortRef.current) return;
       setStreaming(true);
       const ac = new AbortController();
       abortRef.current = ac;
@@ -109,6 +111,8 @@ export function PeChat() {
           content: result.duplicate && result.reply ? result.reply : m.content,
           ui: undefined,
           status: "complete",
+          choices: result.choices,
+          planDraft: result.planDraft,
         }));
         if (result.event) setEvent(result.event);
         if (result.tasks) setTasks(result.tasks);
@@ -177,9 +181,9 @@ export function PeChat() {
   );
 
   const send = React.useCallback(
-    (raw: string) => {
+    (raw: string, clearDraft = true) => {
       const text = raw.trim().slice(0, MAX_INPUT);
-      if (!text || streaming || archived) return;
+      if (!text || streaming || abortRef.current || pendingSend.current || archived) return;
       pinned.current = true;
       setAway(false);
       const userClientId = newClientId();
@@ -198,7 +202,7 @@ export function PeChat() {
             replyClientId,
           },
         ]);
-        setInput("");
+        if (clearDraft) setInput("");
         void runReply(userClientId, replyClientId, text);
       };
       if (!consented) {
@@ -233,7 +237,7 @@ export function PeChat() {
   }, [archived, consented, hasOlderMessages, messages, runReply]);
 
   function retry(m: UiMessage) {
-    if (streaming) return;
+    if (streaming || abortRef.current || pendingSend.current) return;
     if (m.role === "user") {
       void runReply(m.clientId, m.replyClientId ?? newClientId(), m.content);
       return;
@@ -259,6 +263,9 @@ export function PeChat() {
   const lastMessage = messages[messages.length - 1];
   const trailingUnanswered =
     !archived && !streaming && lastMessage?.role === "user" && !lastMessage.ui;
+  const latestChoices =
+    !archived && !streaming && lastMessage?.role === "assistant" &&
+    lastMessage.status === "complete" && !lastMessage.ui ? lastMessage.choices : undefined;
 
   const empty = messages.length === 0 && !archived;
   return (
@@ -270,8 +277,26 @@ export function PeChat() {
       }}>
         <ol className="pe-messages" aria-label="Conversation">
           {messages.map((m) => (
-            <MessageItem key={m.clientId} m={m} onRetry={() => retry(m)} disabled={streaming || archived} />
+            <MessageItem
+              key={m.clientId}
+              m={m}
+              onRetry={() => retry(m)}
+              disabled={streaming || archived}
+              choices={m === lastMessage ? latestChoices : undefined}
+              onChoose={(choice, keyboard) => {
+                send(choice, false);
+                if (keyboard) inputRef.current?.focus();
+              }}
+              onWriteOwn={() => inputRef.current?.focus()}
+            />
           ))}
+          {!archived && !streaming && lastMessage?.planDraft && (
+            <li className="pe-msg pe-msg--note">
+              <PlanDraftReview key={lastMessage.clientId} draft={lastMessage.planDraft} onSaved={() =>
+                patchMessage(lastMessage.clientId, (m) => ({ ...m, planDraft: undefined }))
+              } />
+            </li>
+          )}
           {trailingUnanswered && (
             <li className="pe-msg pe-msg--note">
               <button type="button" className="pe-btn pe-btn--secondary pe-btn--small" onClick={() => retry(lastMessage)}>
@@ -291,7 +316,7 @@ export function PeChat() {
         <div className="pe-composer-wrap">
           {empty && <PeWelcome live />}
           {away && !empty && <button type="button" className="pe-scroll-latest" onClick={followConversation}><ArrowDown size={15} aria-hidden="true" /> Latest messages</button>}
-          {!empty && !streaming && (
+          {!empty && !streaming && !latestChoices?.length && (
             <details className="pe-context-options">
               <summary className="pe-ideas-toggle">
                 <Lightbulb size={15} aria-hidden="true" /> Ideas for {stage.label.toLowerCase()}
@@ -405,7 +430,60 @@ export function PeChat() {
   );
 }
 
-function MessageItem({ m, onRetry, disabled }: { m: UiMessage; onRetry: () => void; disabled: boolean }) {
+function PlanDraftReview({ draft, onSaved }: { draft: PlanningEvent["plan"]; onSaved: () => void }) {
+  const { event, save } = useWorkspace();
+  const { showToast } = usePwToast();
+  const [base, setBase] = React.useState<PlanningEvent["plan"] | null>(null);
+  const [saving, setSaving] = React.useState(false);
+  const keys = PLAN_SECTION_KEYS.filter((key) => draft[key] !== undefined && draft[key] !== event.plan[key]);
+  if (!keys.length && !saving) return null;
+  const arabic = textDir(Object.values(draft).join(" ")) === "rtl";
+  const review = arabic ? "مراجعة تحديث الخطة" : "Review plan update";
+  return (
+    <>
+      <button type="button" className="pe-btn pe-btn--secondary pe-btn--small" onClick={() => setBase(event.plan)}>
+        {review}
+      </button>
+      <PeDialog open={base !== null} onClose={() => { if (!saving) setBase(null); }} title={review}>
+        {keys.map((key) => (
+          <section key={key}>
+            <h3>{PLAN_SECTION_LABELS[key]}</h3>
+            {base?.[key] && <p>{arabic ? "سيحل هذا النص محل القسم الحالي." : "This will replace the current section."}</p>}
+            <p dir="auto" className="whitespace-pre-wrap">{draft[key]}</p>
+          </section>
+        ))}
+        <div className="pe-dialog-actions">
+          <button type="button" className="pe-btn pe-btn--secondary" disabled={saving} onClick={() => setBase(null)}>
+            {arabic ? "إلغاء" : "Cancel"}
+          </button>
+          <button type="button" className="pe-btn pe-btn--primary" disabled={saving || !keys.length} onClick={async () => {
+            if (keys.some((key) => base?.[key] !== event.plan[key])) {
+              setBase(null);
+              showToast(arabic ? "تغيّرت الخطة. راجع التحديث من جديد." : "The plan changed. Review the update again.");
+              return;
+            }
+            const plan = Object.fromEntries(keys.map((key) => [key, draft[key]]));
+            setSaving(true);
+            try {
+              if (await save({ plan })) onSaved();
+            } finally {
+              setSaving(false);
+            }
+          }}>{arabic ? "حفظ في الخطة" : "Save to event plan"}</button>
+        </div>
+      </PeDialog>
+    </>
+  );
+}
+
+function MessageItem({ m, onRetry, disabled, choices, onChoose, onWriteOwn }: {
+  m: UiMessage;
+  onRetry: () => void;
+  disabled: boolean;
+  choices?: readonly string[];
+  onChoose: (text: string, keyboard: boolean) => void;
+  onWriteOwn: () => void;
+}) {
   const { showToast } = usePwToast();
   const [copied, setCopied] = React.useState(false);
   React.useEffect(() => {
@@ -423,6 +501,7 @@ function MessageItem({ m, onRetry, disabled }: { m: UiMessage; onRetry: () => vo
   }
   const who = m.role === "user" ? "You" : m.role === "guide" ? "Guided planning" : DARB_NAME;
   const dir = textDir(m.content);
+  const arabic = choices ? textDir(choices.join(" ")) === "rtl" : false;
   return (
     <li className={`pe-msg pe-msg--${m.role}${m.ui ? ` is-${m.ui}` : ""}`}>
       <span className="pw-sr-only">{who}</span>
@@ -440,6 +519,19 @@ function MessageItem({ m, onRetry, disabled }: { m: UiMessage; onRetry: () => vo
           <PeRichText text={m.content} />
         )}
       </div>
+      {!!choices?.length && (
+        <div className="pe-reply-choices" role="group" aria-label={arabic ? "خيارات الرد" : "Reply options"} dir={arabic ? "rtl" : "ltr"}>
+          {choices.map((choice, index) => (
+            <button key={choice} type="button" className="pe-reply-choice" disabled={disabled} onClick={(e) => onChoose(choice, e.detail === 0)}>
+              <bdi className="pe-reply-letter" dir="ltr">{"ABCD"[index]}</bdi>
+              <span dir="auto">{choice}</span>
+            </button>
+          ))}
+          <button type="button" className="pe-reply-other" disabled={disabled} onClick={onWriteOwn}>
+            {arabic ? "خيار آخر / أكتب إجابتي" : "Other / Write my own"}
+          </button>
+        </div>
+      )}
       {m.role === "assistant" && m.ui !== "streaming" && m.content.trim() && (
         <button type="button" className="pe-copy-response" onClick={() => void copyResponse()} aria-label="Copy response" title="Copy response">
           {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}

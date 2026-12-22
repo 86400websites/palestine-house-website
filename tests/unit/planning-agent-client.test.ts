@@ -40,15 +40,31 @@ test("deltas arrive progressively and the final event is returned", async () => 
         { type: "start", turnId: "t1" },
         { type: "delta", text: "That gives us " },
         { type: "delta", text: "a good start." },
-        { type: "done", messageId: "m1", clientId: ids.assistantClientId, event: null, tasks: null, memorySaved: true },
+        { type: "done", messageId: "m1", clientId: ids.assistantClientId, event: null, tasks: null, memorySaved: true,
+          choices: ["Host a filmmaker Q&A", "Hold a guided audience discussion"] },
       ]);
     }) as typeof fetch,
   });
   assert.equal(started, true);
   assert.equal(deltas.join(""), "That gives us a good start.");
   assert.equal(res.type, "done");
+  assert.deepEqual(res.type === "done" && res.choices, ["Host a filmmaker Q&A", "Hold a guided audience discussion"]);
   // Only ids and the message are sent — no instructions, history or owner.
   assert.deepEqual(Object.keys(sentBody).sort(), ["assistantClientId", "clientMessageId", "eventId", "message"]);
+});
+
+test("legacy and malformed choice data do not discard the completed reply", async () => {
+  for (const choices of [undefined, ["Only one option"], [{ text: "Unexpected object" }, "Discussion"]]) {
+    const result = await streamAgentReply({
+      ...ids,
+      message: "How long should the screening be?",
+      signal: new AbortController().signal,
+      onDelta: () => {},
+      fetchImpl: async () => ndjson([{ type: "done", choices, memorySaved: true }]),
+    });
+    assert.equal(result.type, "done");
+    assert.equal(result.type === "done" && result.choices, undefined);
+  }
 });
 
 test("a JSON error response is passed through", async () => {

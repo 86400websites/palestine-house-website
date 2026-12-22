@@ -7,6 +7,7 @@
    history or owner id; the server loads all context itself. */
 
 import type { AgentErrorCode, AgentStreamEvent } from "./types";
+import { validatePlanDraft, validateReplyChoices } from "./updates";
 
 type Final = Extract<AgentStreamEvent, { type: "done" } | { type: "error" }>;
 
@@ -82,7 +83,10 @@ export async function streamAgentReply(options: {
         else if (ev.type === "delta") {
           sawText = true;
           options.onDelta(ev.text);
-        } else return ev;
+        } else if (ev.type === "done") {
+          const choices = validateReplyChoices(ev.choices);
+          return { ...ev, choices: choices.length ? choices : undefined, planDraft: validatePlanDraft(ev.planDraft) };
+        } else if (ev.type === "error") return ev;
       }
       if (done) break;
     }

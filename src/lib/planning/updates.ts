@@ -9,7 +9,9 @@
    memory.ts turns into a patch for planning_apply_ai_update, which enforces
    the same rules again in the database. */
 
-import { isFactKey, isStageKey, type FactKey, type StageKey } from "./stages";
+import { PLAN_SECTION_KEYS, isFactKey, isStageKey, type FactKey, type StageKey } from "./stages";
+import { redactSensitive } from "./redact";
+import type { PlanningEvent } from "./types";
 
 export type AiFactValue = string | number;
 
@@ -22,6 +24,8 @@ export type AiUpdate = {
   stage: StageKey | null;
   summary: string | null;
   nextStep: string | null;
+  choices: string[];
+  planDraft?: PlanningEvent["plan"];
 };
 
 export const EMPTY_UPDATE: AiUpdate = {
@@ -33,7 +37,24 @@ export const EMPTY_UPDATE: AiUpdate = {
   stage: null,
   summary: null,
   nextStep: null,
+  choices: [],
 };
+
+/* One decision menu, with labels and the free-text action owned by the UI. */
+export function validateReplyChoices(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length < 2 || value.length > 4) return [];
+  const choices: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== "string" || item.length > 220 || /[\p{Cc}\u202A-\u202E\u2066-\u2069]/u.test(item)) return [];
+    const choice = item.trim();
+    const key = choice.normalize("NFKC").replace(/\s+/g, " ").toLowerCase();
+    if (choice.length < 3 || !/\p{L}/u.test(choice) || seen.has(key)) return [];
+    seen.add(key);
+    choices.push(choice);
+  }
+  return choices;
+}
 
 const TEXT_LIMITS: Partial<Record<FactKey, number>> = {
   title: 120,
@@ -110,6 +131,19 @@ export function extractJsonObject(raw: string): unknown {
   }
 }
 
+/* A reviewable copy of complete plan sections, separate from automatic memory writes. */
+export function validatePlanDraft(value: unknown): PlanningEvent["plan"] | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const source = value as Record<string, unknown>;
+  const entries = PLAN_SECTION_KEYS.flatMap((key) => {
+    const raw = source[key];
+    if (typeof raw !== "string" || raw.length > 1600 || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u202A-\u202E\u2066-\u2069]/u.test(raw)) return [];
+    const text = redactSensitive(raw.trim()).text;
+    return text && text.length <= 1600 ? [[key, text] as const] : [];
+  });
+  return entries.length > 0 && entries.length <= 4 ? Object.fromEntries(entries) : undefined;
+}
+
 export function parseAiUpdate(raw: string | null | undefined): AiUpdate {
   if (!raw || raw.length > 20000) return EMPTY_UPDATE;
   const obj = extractJsonObject(raw);
@@ -175,5 +209,7 @@ export function parseAiUpdate(raw: string | null | undefined): AiUpdate {
     stage: isStageKey(o.stage) ? o.stage : null,
     summary: cleanText(o.summary, 1200),
     nextStep: cleanText(o.next_step, 400),
+    choices: validateReplyChoices(o.choices),
+    planDraft: validatePlanDraft(o.plan_draft),
   };
 }

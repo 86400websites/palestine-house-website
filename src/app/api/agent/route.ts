@@ -422,6 +422,8 @@ export async function POST(request: NextRequest) {
         event: fresh?.event ?? null,
         tasks: fresh?.tasks ?? null,
         memorySaved,
+        choices: update.choices.length ? update.choices : undefined,
+        planDraft: update.planDraft,
       });
       if (!closed) {
         closed = true;

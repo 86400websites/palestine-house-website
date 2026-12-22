@@ -8,11 +8,41 @@ import {
   selectRecentMessages,
   welcomeBackMessage,
 } from "../../src/lib/planning/memory";
+import type { PlanningEvent } from "../../src/lib/planning/types";
 import { computeProgress } from "../../src/lib/planning/progress";
 import { EMPTY_UPDATE, type AiUpdate } from "../../src/lib/planning/updates";
 import { idMaker, makeEvent, msg, task } from "./planning-fixtures";
 
 const upd = (u: Partial<AiUpdate>): AiUpdate => ({ ...EMPTY_UPDATE, ...u });
+
+test("model context calculates the saved budget per attendee only with meaningful inputs", () => {
+  const context = (overrides: Partial<PlanningEvent>) => {
+    const event = makeEvent(overrides);
+    return buildModelContext(event, [], computeProgress(event, []));
+  };
+  assert.match(context({ budgetAmount: 500, currency: "GBP", expectedAttendance: 60 }), /£8\.33 per expected attendee/);
+  assert.match(context({ budgetAmount: 0, currency: "GBP", expectedAttendance: 60 }), /£0 per expected attendee/);
+  assert.doesNotMatch(context({ budgetAmount: 500, currency: "GBP", expectedAttendance: 0 }), /per expected attendee/);
+  assert.doesNotMatch(context({ budgetAmount: 500, expectedAttendance: 60 }), /per expected attendee/);
+});
+
+test("suggested directions do not move or start a stage", () => {
+  const event = makeEvent();
+  const suggestion = { text: "Suggest a community hall", stage: "logistics", confirmed: false } as const;
+  const { patch } = mergeAiUpdate(event, upd({
+    choices: ["Host an indoor screening", "Host an outdoor screening"],
+    stage: "logistics",
+    decisions: [suggestion],
+  }), idMaker());
+  assert.equal(patch.current_stage, undefined);
+  assert.equal(computeProgress(makeEvent({ decisions: patch.decisions }), []).stages.find((s) => s.key === "logistics")?.state, "not_started");
+
+  const confirmed = mergeAiUpdate(event, upd({
+    stage: "logistics",
+    facts: { venue: "Community Hall" },
+  }), idMaker());
+  assert.equal(confirmed.patch.current_stage, "logistics");
+});
 
 test("facts said in conversation fill empty fields", () => {
   const ev = makeEvent();
@@ -124,6 +154,43 @@ test("model context is bounded, labelled and redacted", () => {
   assert.match(ctx, /\[open\] Book hall/);
   assert.doesNotMatch(ctx, /organiser@example\.org/);
   assert.doesNotMatch(ctx, new RegExp(ev.id));
+});
+
+test("a selected sharing option and its acknowledgement stay distinct from a suggested format", () => {
+  const suggestion = "Discuss the films in small groups.";
+  const question = "How should the groups share their takeaways?";
+  const choice = "A representative from each group shares the main idea.";
+  const hostLine = "Ask each representative for one sentence about what stood out.";
+  const event = makeEvent({
+    decisions: [{ id: "format", text: suggestion, stage: "people", status: "suggested" }],
+    openQuestions: [{ id: "sharing", text: question, stage: "people" }],
+    nextStep: "Discuss the films in small groups.",
+    summary: "The sharing format is being explored.",
+  });
+  const { patch } = mergeAiUpdate(event, upd({
+    decisions: [{ text: choice, stage: "people", confirmed: true }],
+    resolvedQuestions: [question],
+  }), idMaker());
+
+  const saved = makeEvent({ ...event, decisions: patch.decisions, openQuestions: patch.open_questions });
+  const ctx = buildModelContext(saved, [], computeProgress(saved, []));
+  assert.ok(ctx.includes(`Decisions the organiser confirmed:\n- ${choice}`));
+  assert.ok(ctx.includes(`Ideas suggested but NOT confirmed:\n- ${suggestion}`));
+  assert.ok(ctx.includes(`Assistant's suggested next step (not confirmed): ${suggestion}`));
+  assert.match(ctx, /Assistant's conversation summary \(context only\)/);
+  assert.equal(ctx.includes(question), false);
+
+  assert.deepEqual(selectRecentMessages([
+    msg("user", "I am planning a short-film evening."),
+    msg("assistant", `${suggestion}\n${question}`),
+    msg("user", choice),
+    msg("assistant", hostLine),
+    msg("user", "????"),
+  ]).slice(-3), [
+    { role: "user", text: choice },
+    { role: "model", text: hostLine },
+    { role: "user", text: "????" },
+  ]);
 });
 
 test("recent messages: bounded, user-first, alternating", () => {

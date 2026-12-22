@@ -111,7 +111,7 @@ export function computeProgress(
     const touched =
       satisfied > 0 ||
       accepted.length > 0 ||
-      event.decisions.some((d) => d.stage === stage.key);
+      event.decisions.some((d) => d.stage === stage.key && d.status === "confirmed");
 
     const state: StageState =
       total > 0 && satisfied === total ? "complete" : touched ? "in_progress" : "not_started";

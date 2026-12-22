@@ -43,6 +43,13 @@ export function PePlanPrintActions({ event, tasks, printHref }: { event: Plannin
       >
         <Download size={14} aria-hidden="true" /> Download .txt
       </button>
+      <a
+        className="pe-btn pe-btn--secondary pe-btn--small"
+        href={`/api/planning/${event.id}/word`}
+        download
+      >
+        <Download size={14} aria-hidden="true" /> Download Word (.docx)
+      </a>
       {printHref ? <Link href={printHref} className="pe-btn pe-btn--primary pe-btn--small">
         <Printer size={14} aria-hidden="true" /> Print / Save as PDF
       </Link> : <button type="button" className="pe-btn pe-btn--primary pe-btn--small" onClick={() => window.print()}>

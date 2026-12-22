@@ -25,6 +25,8 @@ import type { SaveState } from "./pe-primitives";
    is not forced through and they are told — nothing is silently overwritten. */
 
 export type UiMessage = PlanningMessage & {
+  choices?: readonly string[];
+  planDraft?: PlanningEvent["plan"];
   ui?: "sending" | "streaming" | "failed";
   error?: string;
   retryable?: boolean;

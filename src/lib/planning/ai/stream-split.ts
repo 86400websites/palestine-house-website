@@ -1,5 +1,5 @@
 /* Splits one streamed model reply into the visible answer and the trailing
-   memory-update JSON (EP1).
+   JSON carrying the memory update and optional reply choices (EP1).
 
    The assistant writes its reply, then a line holding UPDATE_MARKER, then a
    JSON object. Text streams to the partner as it arrives, EXCEPT anything

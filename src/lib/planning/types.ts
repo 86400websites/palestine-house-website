@@ -161,6 +161,8 @@ export type AgentStreamEvent =
       tasks: PlanningTask[] | null;
       /* false when the reply was saved but the plan update could not be. */
       memorySaved: boolean;
+      choices?: string[];
+      planDraft?: PlanningEvent["plan"];
       /* Set when the message had already been answered (a resend): the saved
          reply, so nothing is generated twice. */
       duplicate?: boolean;
