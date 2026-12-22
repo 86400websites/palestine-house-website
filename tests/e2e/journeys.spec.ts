@@ -1698,7 +1698,7 @@ test("PL-015 (J13): a published exhibition file reaches a member only as a 303 t
   }
 });
 
-test("PL-017 (J14): an overwrite-capable upload token minted while a reservation was open cannot change or remove the file once it is registered — over PUT or TUS — and members keep its bytes", async ({
+test("PL-017/PL-018 (J14): an overwrite-capable upload token minted while a reservation was open cannot change or remove the file once it is registered — over PUT or TUS — and members keep its bytes; once the file is removed, bytes that survive can be deleted but not read or signed", async ({
   browser,
   baseURL,
 }) => {
@@ -1709,7 +1709,11 @@ test("PL-017 (J14): an overwrite-capable upload token minted while a reservation
      (createSignedUploadUrl with upsert). Storage honours such a token as its
      own privileged role, past every policy, so only 0041's guard on
      storage.objects can refuse it once the file is registered. J11's robot
-     entry is reused and left a draft with no file. */
+     entry is reused and left a draft with no file.
+     Round 5 (PL-018): after the cover is removed, bytes put back at its
+     released path (standing in for a delete that failed) cannot be read,
+     downloaded, listed or signed by the admin session, and remove() still
+     deletes them (0043: released objects are visible only to a delete). */
   const TITLE = "E2E Robot Contact";
   const BASE = "/admin/content/program-library";
   const BUCKET = "program-library";
@@ -1911,18 +1915,62 @@ test("PL-017 (J14): an overwrite-capable upload token minted while a reservation
     await m.waitForURL(`**${BASE}?collection=artists&saved=draft`, { timeout: 60_000 });
     await expect(robotRow().getByText("Draft")).toBeVisible(SLOW);
     cleaned = true;
-    await expect
-      .poll(
-        async () => {
-          /* A failed list must fail the check, never read as "deleted". */
-          const listed = await store.list(`entries/${entryId}/cover`);
-          if (listed.error) throw new Error(`listing the cover folder failed: ${listed.error.name}`);
-          return (listed.data ?? []).some((o) => path.endsWith(`/${o.name}`));
-        },
-        { timeout: 30_000, message: "🔴 the guard blocked the app's own delete of a released cover" },
-      )
-      .toBe(false);
+
+    // The save released the file row and the server then deleted the
+    // object. A released object is visible only to a delete (0043), so a
+    // list cannot show it: remove() is the proof. The entry no longer names
+    // a cover, and deleting the path finds nothing left (had the guard
+    // blocked the app's delete, this would delete it now and fail).
+    const entry = await robot.client.rpc("admin_get_program_library_entry", { p_id: entryId });
+    expect(entry.error, "the admin robot could not read the entry").toBeNull();
+    const roles = ((entry.data as { files?: { role?: string }[] }[] | null)?.[0]?.files ?? []).map(
+      (f) => f.role,
+    );
+    expect(roles, "the save did not release the cover").not.toContain("cover");
+    const leftover = await store.remove([path]);
+    expect(leftover.error, "remove() of the released cover failed").toBeNull();
+    expect(
+      leftover.data ?? [],
+      "🔴 the guard blocked the app's own delete of a released cover",
+    ).toHaveLength(0);
     expect((await p.request.get(coverPath, { maxRedirects: 0 })).status()).toBe(404);
+
+    // PL-018 (round 5): bytes that outlive their file row. Put bytes back
+    // at the released path with the app's own token (Storage writes it as
+    // its own role; no row names the path any more), as if the delete had
+    // failed, then try every read the admin session has.
+    expect(
+      Number(jwtClaims(seen.appToken ?? "")?.exp) * 1000,
+      "the app's upload token expired before the released-bytes check",
+    ).toBeGreaterThan(Date.now() + 30_000);
+    const back = await store.uploadToSignedUrl(path, seen.appToken!, B, { contentType: "image/png" });
+    expect(back.error, "could not put bytes back at the released path: the check would prove nothing").toBeNull();
+    /* Read everything first, then delete, then judge: a red read must not
+       leave the bytes behind. */
+    const signed = await store.createSignedUrl(path, 60);
+    const fetched = await store.download(path);
+    const described = await store.info(path);
+    const listed = await store.list(`entries/${entryId}/cover`);
+    const removed = await store.remove([path]);
+    test.info().annotations.push({
+      type: "released bytes (status only)",
+      description: `sign ${status(signed.error)}, download ${status(fetched.error)}, info ${status(described.error)}, list ${listed.error ? "error" : (listed.data ?? []).length}, remove ${removed.error ? "error" : (removed.data ?? []).length}`,
+    });
+    expect(signed.data?.signedUrl ?? null, "🔴 PL-018: the admin session signed a removed file's surviving bytes").toBeNull();
+    expect(fetched.data ?? null, "🔴 PL-018: the admin session downloaded a removed file's surviving bytes").toBeNull();
+    expect(described.data ?? null, "🔴 PL-018: the admin session read a removed file's details").toBeNull();
+    expect(listed.error, "listing the cover folder failed").toBeNull();
+    expect(
+      (listed.data ?? []).some((o) => path.endsWith(`/${o.name}`)),
+      "🔴 PL-018: the admin session listed a removed file's surviving bytes",
+    ).toBe(false);
+    expect(removed.error, "remove() of the surviving bytes failed").toBeNull();
+    expect(
+      removed.data ?? [],
+      "🔴 PL-018: remove() could not see the surviving bytes, so cleanup cannot delete them",
+    ).toHaveLength(1);
+    const gone = await store.remove([path]);
+    expect(gone.data ?? [], "the surviving bytes were not deleted").toHaveLength(0);
   } finally {
     if (!cleaned) {
       // Best effort: never leave the robot published.

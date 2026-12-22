@@ -27,6 +27,11 @@
 -- (J14) attacks only after the save has committed: it proves §1 (the guard on
 -- a registered object) on real Storage, not the race.
 --
+-- With 0043 applied, two read checks switch (the orphan and the overwritten
+-- staged S are hidden outside a delete) and every admin delete runs under
+-- Storage's delete operation, as Storage's remove() does. 0043's own probe
+-- covers the reads in full.
+--
 -- Expected message: "PROBE 0041 bad=0 (aborted, nothing written): | ... ok"
 -- with every check marked ok. Any BAD(...) shows what came back instead.
 
@@ -40,6 +45,10 @@ declare
   o_r uuid; o_s uuid; o_l uuid;
   v_checks text[]; chk text[];
   got text; st text; msg text; r text := ''; bad int := 0;
+  -- 0043 hides released objects outside a Storage delete, and a sealed
+  -- upload unless it is still the sealed object.
+  v_ops boolean := coalesce((select prosrc ~ 'allow_any_operation' from pg_proc
+                             where oid = to_regprocedure('public.program_library_object_readable(text,uuid,text)')), false);
 begin
   -- ---------------------------------------------------------------- setup --
   select a.user_id into v_admin from public.admins a join public.profiles p on p.id = a.user_id
@@ -150,12 +159,16 @@ begin
       format('select count(*)::text from storage.objects where bucket_id = ''program-library'' and name = %L', p_r), 'ok:1'],
     array['authenticated', v_admin::text, 'A reads the quarantined legacy object',
       format('select count(*)::text from storage.objects where bucket_id = ''program-library'' and name = %L', p_l), 'ok:0'],
-    array['authenticated', v_admin::text, 'A reads staged S (the server checks its bytes)',
-      format('select count(*)::text from storage.objects where bucket_id = ''program-library'' and name = %L', p_s), 'ok:1'],
+    array['authenticated', v_admin::text,
+      case when v_ops then 'A reads staged S: refused under 0043 (overwritten after its seal above)' else 'A reads staged S (the server checks its bytes)' end,
+      format('select count(*)::text from storage.objects where bucket_id = ''program-library'' and name = %L', p_s),
+      case when v_ops then 'ok:0' else 'ok:1' end],
     array['authenticated', v_admin::text, 'A reads open O',
       format('select count(*)::text from storage.objects where bucket_id = ''program-library'' and name = %L', p_o), 'ok:1'],
-    array['authenticated', v_admin::text, 'A reads the orphan (cleanup lists it)',
-      format('select count(*)::text from storage.objects where bucket_id = ''program-library'' and name = %L', p_x), 'ok:1'],
+    array['authenticated', v_admin::text,
+      case when v_ops then 'A reads the orphan: hidden under 0043 outside a delete' else 'A reads the orphan (cleanup lists it)' end,
+      format('select count(*)::text from storage.objects where bucket_id = ''program-library'' and name = %L', p_x),
+      case when v_ops then 'ok:0' else 'ok:1' end],
     array['authenticated', v_member::text, 'B (member) reads nothing',
       'select count(*)::text from storage.objects where bucket_id = ''program-library''', 'ok:0'],
     array['authenticated', v_pending::text, 'C (pending) reads nothing',
@@ -196,6 +209,10 @@ begin
         when 'service_role' then '{"role":"service_role"}'
         else '{}'
       end, true);
+    -- Storage authorizes remove() under its delete operation, which 0043 reads
+    -- (before 0043 nothing does); every other check runs with none set.
+    perform set_config('storage.operation',
+      case when chk[4] ~ '^with x as \(delete from storage\.objects' then 'storage.object.delete_many' else '' end, true);
     begin
       execute chk[4] into got;
       got := 'ok:' || coalesce(got, 'null');

@@ -26,6 +26,9 @@
 -- caller who passed that re-check (another approved admin then exists): it
 -- is defence in depth.
 --
+-- With 0043 applied, every admin delete runs under Storage's delete
+-- operation, as Storage's remove() does (0043 reads it; before, nothing does).
+--
 -- Expected message: "PROBE 0040 bad=0 (aborted, nothing written): | ... ok"
 -- with every check marked ok. Any BAD(...) shows what came back instead.
 
@@ -210,6 +213,10 @@ begin
         when 'service_role' then '{"role":"service_role"}'
         else '{}'
       end, true);
+    -- Storage authorizes remove() under its delete operation, which 0043 reads
+    -- (before 0043 nothing does); every other check runs with none set.
+    perform set_config('storage.operation',
+      case when chk[4] ~ '^with x as \(delete from storage\.objects' then 'storage.object.delete_many' else '' end, true);
     begin
       execute chk[4] into got;
       got := 'ok:' || coalesce(got, 'null');

@@ -113,7 +113,7 @@ A green run from an **earlier** commit is not evidence for this head.
 A paste-ready record: **Confirmed range** · **Scope match** · **Files and context inspected** · **Commands and evidence**, then one block per finding (Severity · Merge call · Location · Issue · Why it matters · Failure scenario · Suggested fix · Confidence), then exactly one verdict:
 
 > **Verdict: [APPROVE / REQUEST CHANGES]** — [one-line reason].
-> Reviewed range: `220eacd54a0b3136b0b6c08cac92ec20b84964bb..b90c9c2bc9bb8e1a99af94d12f10700d95106262` · Reviewed by [REVIEWER] on [DATE].
+> Reviewed range: `[the immutable range pinned under Review target above]` · Reviewed by [REVIEWER] on [DATE].
 
 If there is nothing to report, say **No findings** and list the gating, secret, storage, build and Preview paths you actually verified. **A bare approval is not a review.**
 
@@ -588,3 +588,97 @@ All three findings were checked and hold. ③ was confirmed directly on TEST: th
 - **Not done:** the downs of `0040` and `0041` were not rehearsed on TEST. Each contains DROP statements that need a confirmation on the TEST connection, which expired unanswered. Both copy their blocks by line range and check their own post-conditions. `0040`'s refusal while `0041` is applied was run and refuses. `0042`'s down (no DROP) was rehearsed in a self-discarding transaction.
 - **Evidence:** full Launch Gate on the Preview of `50cc8b0`: 191/191 at the first attempt, 0 retries. After `0042`: J11–J14 4/4 and the library spec 28/28 on the Preview of `c9319c8`. TEST left as found. Production untouched (`0034`).
 - **Round 5 pinned:** `220eacd54a0b3136b0b6c08cac92ec20b84964bb..1ffc7224816a45aef188a91dfc902f1e2a2f8b8f`.
+
+## Round 5 — Codex · 2026-12-22 · REQUEST CHANGES
+
+### Confirmed range
+
+`220eacd54a0b3136b0b6c08cac92ec20b84964bb..1ffc7224816a45aef188a91dfc902f1e2a2f8b8f`
+
+Both SHAs resolve. The supplied base is the merge-base. The range contains 30 commits and 91 changed files, with 17,586 insertions and 51 deletions.
+
+### Scope match
+
+Confirmed. All 91 changed files match the expected paths. The subsequent HEAD `d7a652f` changes only the review document and was excluded from the implementation review.
+
+The reviewed range follows the round-5 review target and the owner's instruction. The brief's sample verdict footer still contains the previous round's head.
+
+### Files and context inspected
+
+- `AGENTS.md` first, the round-5 brief, previous review records and build-side responses.
+- The PL1 sprint record, library README and deployment instructions, relevant PROJECT-STATUS decisions and residual risks, ROADMAP, SECURITY-CHECKLIST, WORKFLOW and Supabase safety instructions.
+- Migrations `0037`–`0042`, their rollback files and all twelve verification scripts. Existing approval, admin-management and toolkit Storage definitions were consulted where the diff depends on them.
+- All changed member and admin routes, both file handlers, library components and supporting modules, including staging, TUS renewal, validation, signing and the privileged server boundary.
+- CSP, ESLint restrictions, toolkit navigation, search destinations, reader back links, CMS revalidation and copy checker changes.
+- PL1 e2e specifications and journeys J11–J14 as supporting evidence.
+
+### Commands and evidence
+
+| Check | Result |
+|---|---|
+| Git SHA resolution, merge-base, commit count and changed paths | Passed |
+| TypeScript with `--noEmit --incremental false` | Passed |
+| ESLint with `--no-cache` | Passed |
+| Copy checker with `--without-delivery` | 45 checks passed, partial coverage |
+| Secret-key source and importer search | Only `privileged.ts` reads the key, with the two permitted importers |
+| Existing `.next/static` secret-prefix scan | No matches |
+| `0039` rollback comparison | All 19 restored function and policy definitions matched |
+| `0040` rollback comparison | All six restored definitions matched |
+| `0041` rollback comparison | All three restored definitions matched |
+| `0042` rollback comparison | Restored guard function matched `0041` |
+| Final Storage-policy reconstruction | Four policies, all four satisfy the `0039` verification expression |
+| Final tracked working-tree check | Clean |
+
+The local checks used already-installed project binaries. No installation, migration, database write, repository edit, staging, commit, push or merge was performed.
+
+The recorded Preview evidence reports 191/191 passing at `50cc8b0`, followed by J11–J14 4/4 and the library specification 28/28 after `0042` at `c9319c8`. I verified that `1ffc722` changes documentation only and that round 4 introduced no application-source changes.
+
+The recorded TEST probes for `0039`–`0042` report `bad=0`. The final production-safe verification results have only the documented exceptions. The `0042` rollback was rehearsed. The `0040` and `0041` rollback rehearsals remain outstanding.
+
+I did not independently execute the production build, credential-dependent e2e suite, hosted Storage operations or database probes. Full owner-document fidelity was not independently established. The existing CI audit failure remains outside this diff.
+
+### Previous findings — disposition
+
+| Round | Finding | Disposition |
+|---|---|---|
+| 1 | CMS navigation retains the wrong CSP | Closed. Full document navigation and route-scoped CSP remain intact. |
+| 1 | Browser-supplied upload path trusted | Closed. Finish, renewal and cleanup use database-resolved paths. |
+| 1 | Long uploads cannot renew expired tokens | Closed in implementation. The documented two-hour live-test gap remains. |
+| 2 | Unapproved roster member retains admin access | Closed. Global and library-specific authorization require approval. |
+| 2 | Replacement becomes visible before final save | Closed. File registration, removals, fields and publication commit together. |
+| 2 | Members can obtain raw paths and sign independently | Closed. Member Storage access and the path-returning member RPC remain removed. |
+| 2 | Direct finish bypasses content verification | Closed. New registrations require service-only sealing and acceptance. |
+| 2 | Production verification fails when objects are absent | Closed by inspection. Catalog guards and deferred queries remain in place. |
+| 3 | Approved admin can destroy registered objects | Closed. Session policies and the new database guard protect registered objects. |
+| 3 | Last approved administrator can be lost | Closed by inspection. Both operations share the roster lock, recheck authorization and preserve an approved administrator. |
+| 3 | Unchecked legacy objects become trusted | Closed for registered file resolution. Unstamped registrations fail closed. Finding 1 identifies a remaining exposure during removal. |
+| 3 | Denied responses disclose library structure | Closed. Metadata checks and neutral loading UI remain intact. |
+| 4 | Overwrite-capable signed upload outlives registration | Closed. The database guard protects registered object identity independently of session RLS. J14 provides relevant hosted evidence. |
+| 4 | Direct admin Storage access bypasses quarantine | Partially closed. Registered objects now require matching attestation. Releasing the file row can restore unrestricted read access to the surviving bytes, as detailed in Finding 1. |
+| 4 | Production verification fails after correct deployment | Closed. All four final policies explicitly name the approved-admin gate. |
+
+### Hunt-list results
+
+- **1–4 — Approval, admin authorization, isolation and RLS.** Member and admin page gates precede protected reads and JSX. Denied metadata is neutral. All seven admin actions recheck authorization. The four library tables retain default-deny RLS. Unauthorized admin list reads return empty results, while protected writes reject unauthorized callers.
+- **5–7 — Publication, Storage and replacement.** Transactional registration, duplicate rejection, staging, object-version matching and cleanup ordering are present. The toolkit and library policies remain bucket-scoped. Finding 1 concerns the residual read permission after removal.
+- **8–10 — Downloads, validation and secrets.** The server derives the actor from the verified session, checks authorization before privileged access, rechecks the object identity and signs for 60 seconds. Attachment handling, restricted PDF previews, private covers, uniform refusal responses, URL validation and secret isolation remain intact.
+- **11 — Round-3 protections.** The last-admin guards and attestation trigger remain in place. The rollback-order preconditions protect the dependent migrations. The documented quarantined-file listing limitation remains accepted under issue #31.
+- **12 — Toolkit regressions.** The six Program focus areas, legacy fragment forwarding, search destinations, reader back links, CMS revalidation and 4 · 22 · 83 figures remain intact.
+- **Round-4 guard review.** The final trigger checks deletion and changes to bucket, name, object ID, version, archive state, delete-marker state and recorded size. The attestation trigger locks the accepted object with `FOR SHARE`. PostgreSQL's row-locking semantics and Read Committed behaviour support the intended serialization. The concurrent overwrite race was assessed by inspection. The cleanup callers release their database references before requesting object deletion.
+
+### Finding 1 — Removing a quarantined file makes its surviving bytes readable and signable again
+
+- **Severity:** High · **Merge call:** Blocking
+- **Location:** `supabase/sql/migrations/0041_program_library_review_r4.up.sql:158–187`, `supabase/sql/migrations/0039_program_library_review_r2.up.sql:682–687, 708–724, 746–752, 939–952`, `src/lib/program-library/admin-actions.ts:96–114, 213–230` · `/admin/content/program-library` and direct library Storage access.
+- **Issue:** The new `program_library_object_readable()` helper correctly rejects an unstamped registered file. Its first alternative grants read access whenever no file row references the object. Removing or replacing a file deletes or repoints that reference in the save transaction. Physical deletion happens separately, after commit, and is explicitly best-effort. Consequently, an object that was inaccessible because it was quarantined becomes accessible to approved admin sessions as soon as its file row is released. That access continues for as long as the underlying object survives. The same rule allows access to surviving superseded objects.
+- **Why it matters:** The quarantine protection depends on retaining the very database row that a legitimate removal or replacement operation releases. An unsuccessful cleanup therefore changes the authorization outcome for previously denied bytes. The stated reason for permitting orphan reads is cleanup. Supabase uses SELECT permission for multiple operations, including downloads, signed URL creation and deletion. It provides operation-aware Storage helpers to distinguish those uses. The Storage permissions reference confirms that deletion and signing can require the same underlying SELECT privilege. This finding concerns approved admin sessions. I found no corresponding member Storage access.
+- **Failure scenario:** An unstamped legacy file exists following rollback and reapplication. An approved admin replaces or removes it. The save succeeds, releasing its database reference, but the subsequent Storage deletion fails. The surviving object now satisfies the no-file-row alternative and can be read or signed directly. Cleanup is retried when a later upload begins, subject to the stale-object threshold. There is no guaranteed immediate deletion. The current TEST probe at `0041_verify_TEST_db_only.sql:149–180` demonstrates both relevant states independently. It verifies that an admin cannot read a registered quarantined object and explicitly expects an admin to read an orphan. It does not verify continued denial of downloads or signing when a quarantined object transitions between those states.
+- **Suggested fix:** Separate cleanup authorization from general file-read authorization in a new migration. Permit ordinary registered-object reads only for an attested, matching identity. Preserve the specific access needed to verify pending uploads. Restrict released-object access to the Storage operations required for deletion and housekeeping. Add regression coverage for a quarantined file being removed or replaced while its underlying object survives, confirming that download and signing remain denied while deletion succeeds.
+- **Confidence:** High. The authorization transition follows directly from the final policy predicate and the save transaction. Hosted reproduction was not performed.
+
+> **Verdict: REQUEST CHANGES** — The registered-object guard and verification fixes hold, but releasing a quarantined file can restore direct read and signing access to its surviving bytes.
+> Reviewed range: `220eacd54a0b3136b0b6c08cac92ec20b84964bb..1ffc7224816a45aef188a91dfc902f1e2a2f8b8f` · Reviewed by Codex on 2026-12-22.
+
+### Build-side triage of round 5
+
+The finding holds. `program_library_object_readable()`'s first branch (`not exists` a file row) is true for every released object, so an approved admin session can download or sign the bytes of a quarantined or superseded file whenever the post-commit delete fails, until the stale sweep removes them. The brief's sample verdict footer is fixed (it now points at the pinned range instead of naming a head). Supabase Storage sets the operation it is running per request (`storage.operation()`, read on TEST and production alongside `storage.allow_only_operation` and `storage.allow_any_operation`), so the fix is being designed against Storage's source: which operation name each route sets, whether a delete consults the SELECT policy under its own operation, and every app and test call that reads an object no file row names. The fix follows in a new migration, `0043` (`0037`–`0042` are applied on TEST and are not edited).
