@@ -63,7 +63,7 @@ These are the real names, taken from the committed `.env.example`. **Names only 
 | `MAILCHIMP_API_KEY` | Marketing email | Yes — `src/lib/mailchimp/client.ts` (dormant, see below) |
 | `MAILCHIMP_SERVER_PREFIX` | Region suffix on the Mailchimp key | Yes — same file |
 | `MAILCHIMP_AUDIENCE_ID` | Target audience/list | Yes — same file |
-| `SUPABASE_SECRET_KEY` | The RLS-bypassing Supabase key (`sb_secret_…`) | **No — name reserved only. Nothing in `src/` reads it, and nothing should without a recorded decision.** |
+| `SUPABASE_SECRET_KEY` | The RLS-bypassing Supabase key (`sb_secret_…`) | **Yes, in one file only (PL1, owner decision D-PL1-c, 2026-12-21): `src/lib/program-library/privileged.ts`, server-only, after the caller's own session authorizes — to sign Program Library files for members and to seal and accept checked admin uploads. Set in Vercel: Preview = the TEST project's key, Production = the production key. Absent, the library fails closed. Nothing else in `src/` reads it, and nothing should without a recorded decision.** |
 | `UPSTASH_REDIS_REST_URL` | Rate-limiter endpoint | **No — name reserved, arrives in SYS1.5** |
 | `UPSTASH_REDIS_REST_TOKEN` | Rate-limiter token | **No — name reserved, arrives in SYS1.5** |
 | `TURNSTILE_SECRET_KEY` | Turnstile server-side verification | **No — name reserved, arrives in SYS1.5** |

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { createClient } from "@supabase/supabase-js";
 import {
   PENDING_HEADING,
   attachConsoleCapture,
@@ -6,7 +7,7 @@ import {
   hasHorizontalScroll,
   probe,
 } from "./helpers/app";
-import { ROLES } from "./helpers/roles";
+import { ROLES, rolePassword } from "./helpers/roles";
 
 /* PL1 — the Program Library, read-only, both viewports. Section I of
    docs/FEATURE-LIST.md (PROPOSED lines PL-001…PL-013, awaiting the owner's
@@ -241,6 +242,60 @@ test.describe("as the approved partner", () => {
     const csp = library.headers()["content-security-policy"] ?? "";
     expect(csp, "no CSP on /program/library").toContain("connect-src 'self'");
     expect(csp.includes("supabase.co"), "the member library may not reach Storage").toBe(false);
+  });
+
+  test("PL-015: a member's only file call answers yes or no; the path read, seal, accept and the retired read all refuse, and Storage gives a member nothing", async () => {
+    /* PL1 review round 2, finding 3 (owner decision D-PL1-c): the file routes
+       sign with the server's own key AFTER the caller's session says yes, so a
+       member's session must not be able to name, list or sign an object
+       itself. This attacks the database and Storage directly with the
+       approved robot's own session. (The published-entry half, a real file
+       the member may fetch but still cannot sign, is in J11.) */
+    test.setTimeout(120_000);
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+    expect(Boolean(url && key), "Supabase env vars missing — cannot probe").toBe(true);
+    const client = createClient(url!, key!, { auth: { persistSession: false } });
+    const { data: signedIn, error: signInError } = await client.auth.signInWithPassword({
+      email: ROLES.approved.email,
+      password: rolePassword("approved"),
+    });
+    expect(signInError, "the approved robot could not sign in").toBeNull();
+    const userId = signedIn.user!.id;
+    /* No signOut(): its default scope is global and would end the stored
+       sessions the other specs use (AC-010). persistSession:false keeps
+       nothing locally. */
+
+    const allowed = await client.rpc("program_library_file_allowed", {
+      p_entry_id: NO_SUCH_ENTRY,
+      p_role: "cover",
+    });
+    expect(allowed.error, "the yes/no file check errored for a member").toBeNull();
+    expect(allowed.data, "🔴 a missing entry's file was allowed").toBe(false);
+
+    const refused: [string, Record<string, unknown>][] = [
+      [
+        "program_library_file_for_user",
+        { p_user: userId, p_entry_id: NO_SUCH_ENTRY, p_role: "cover" },
+      ],
+      ["program_library_seal_upload", { p_upload_id: NO_SUCH_ENTRY, p_actor: userId }],
+      ["program_library_accept_upload", { p_upload_id: NO_SUCH_ENTRY, p_actor: userId }],
+      ["get_program_library_file", { p_entry_id: NO_SUCH_ENTRY, p_role: "cover" }],
+    ];
+    for (const [fn, args] of refused) {
+      const result = await client.rpc(fn, args);
+      expect(result.error, `🔴 a member could call ${fn}`).not.toBeNull();
+      expect(result.data, `🔴 ${fn} returned data to a member`).toBeNull();
+    }
+
+    const table = await client.from("program_library_files").select("storage_path").limit(1);
+    expect(table.error, "🔴 a member could read the file table").not.toBeNull();
+
+    const bucket = client.storage.from("program-library");
+    const listed = await bucket.list("entries");
+    expect((listed.data ?? []).length, "🔴 a member listed library objects").toBe(0);
+    const signed = await bucket.createSignedUrl(`entries/${NO_SUCH_ENTRY}/cover/x.png`, 60);
+    expect(signed.data, "🔴 a member signed a library path").toBeNull();
   });
 });
 

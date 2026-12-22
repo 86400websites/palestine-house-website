@@ -1,18 +1,24 @@
 import {
   expect,
+  request as playwrightRequest,
   test,
   type Browser,
   type BrowserContext,
   type Locator,
+  type Route,
 } from "@playwright/test";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import {
+  ADMIN_MARKERS,
   DECLINED_HEADING,
   PENDING_HEADING,
   TOOLKIT_SECTIONS,
   openPanel,
+  probe,
 } from "./helpers/app";
-import { ROLES, rolePassword } from "./helpers/roles";
+import { ROLES, rolePassword, type RoleName } from "./helpers/roles";
 
 /* The write journeys — run ONCE per full run (their own Playwright project,
    serial, desktop), never per-viewport, because several of them send a real,
@@ -38,6 +44,52 @@ async function roleContext(
 }
 
 const TEST_SUBJECT = "ROBOT TEST — automated launch gate (please ignore)";
+
+/* A robot signed in through supabase-js, to ask the database and Storage
+   directly what the pages never would. NO signOut(): its default scope is
+   global and would revoke the stored sessions other specs are using (AC-010).
+   persistSession:false leaves nothing local to clean up. */
+async function robotClient(role: RoleName): Promise<{ client: SupabaseClient; userId: string }> {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  expect(Boolean(url && key), "Supabase env vars missing — cannot probe the database").toBe(true);
+  const client = createClient(url!, key!, { auth: { persistSession: false } });
+  const { data, error } = await client.auth.signInWithPassword({
+    email: ROLES[role].email,
+    password: rolePassword(role),
+  });
+  expect(error, `${role} robot could not sign in`).toBeNull();
+  return { client, userId: data.user!.id };
+}
+
+/* Three distinct 1×1 PNGs, so a member's cover can be told apart by its bytes. */
+const PNG_A =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const PNG_B =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQyvYCAAFyANCDqHNDAAAAAElFTkSuQmCC";
+const PNG_C =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNYYaQLAAKNAQjZ63A7AAAAAElFTkSuQmCC";
+const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+const pngFile = (name: string, base64: string) => ({
+  name,
+  mimeType: "image/png",
+  buffer: Buffer.from(base64, "base64"),
+});
+
+/* A signed token's lifetime in seconds, read from its payload. The token
+   itself is never printed or kept. */
+function jwtLifetime(token: string): number | null {
+  try {
+    const payload = JSON.parse(
+      Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8"),
+    ) as { exp?: unknown; iat?: unknown };
+    return typeof payload.exp === "number" && typeof payload.iat === "number"
+      ? payload.exp - payload.iat
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 test("FM-002 (J1): the contact form works end to end — one marked-TEST email to HQ", async ({
   page,
@@ -1001,11 +1053,11 @@ test("AD-005 (J8): admin management adds and removes — and refuses self-remova
   }
 });
 
-test("PL-013 (J11): the Program Library publishes to members and comes off again — with a real resumable cover upload", async ({
+test("PL-013/PL-014/PL-015 (J11): the Program Library publishes to members and comes off again — with a real resumable cover upload; a lost save and a refused upload change nothing members see; a member can never sign a file directly", async ({
   browser,
   baseURL,
 }) => {
-  test.setTimeout(420_000);
+  test.setTimeout(720_000);
   /* One robot entry, reused across runs: there is no delete in the manager (by
      design), so the journey finds its own entry by name, or adds it once, and
      always leaves it as a DRAFT with no file. Non-production data only; the
@@ -1014,14 +1066,26 @@ test("PL-013 (J11): the Program Library publishes to members and comes off again
   const BASE = "/admin/content/program-library";
   const admin = await roleContext(browser, baseURL!, "admin");
   const m = await admin.newPage();
+  /* Leaving an editor with unsaved changes asks first; the journey always
+     means to leave. */
+  m.on("dialog", (dialog) => void dialog.accept());
   const approved = await roleContext(browser, baseURL!, "approved");
   const p = await approved.newPage();
+  /* Cold Preview functions can take several seconds to render a page. */
+  const SLOW = { timeout: 30_000 };
 
   const openList = async () => {
     await m.goto(`${BASE}?collection=artists`);
-    await expect(m.getByRole("heading", { level: 1, name: "Program Library" })).toBeVisible();
+    await expect(m.getByRole("heading", { level: 1, name: "Program Library" })).toBeVisible(SLOW);
   };
   const robotRow = () => m.getByRole("row").filter({ hasText: TITLE });
+  const openEditor = async () => {
+    await openList();
+    await m.getByRole("link", { name: `Edit ${TITLE}` }).click();
+    await expect(m.getByRole("heading", { level: 1, name: "Edit artist" })).toBeVisible(SLOW);
+  };
+  const coverInput = () => m.getByLabel("Cover photo (optional)", { exact: true });
+  const submit = () => m.locator(".pl-editor-actions .pl-submit").filter({ visible: true }).click();
 
   // Arrive the way an admin does: from the content hub, by clicking its
   // card. The upload CSP is sent per document, so this proves the card loads
@@ -1030,9 +1094,11 @@ test("PL-013 (J11): the Program Library publishes to members and comes off again
   // round 1, finding 1).
   await m.goto("/admin/content");
   await m.getByRole("link", { name: /Program Library/ }).click();
-  await expect(m.getByRole("heading", { level: 1, name: "Program Library" })).toBeVisible();
+  await expect(m.getByRole("heading", { level: 1, name: "Program Library" })).toBeVisible(SLOW);
   await m.getByRole("button", { name: "Artists", exact: true }).filter({ visible: true }).click();
-  await expect(m.getByRole("link", { name: "Add artist" }).filter({ visible: true })).toBeVisible();
+  await expect(m.getByRole("link", { name: "Add artist" }).filter({ visible: true })).toBeVisible(
+    SLOW,
+  );
 
   // A crashed earlier run may have left it published: unpublish first.
   if (await m.getByRole("button", { name: `Unpublish · ${TITLE}` }).count()) {
@@ -1042,10 +1108,10 @@ test("PL-013 (J11): the Program Library publishes to members and comes off again
   }
   if (await robotRow().count()) {
     await m.getByRole("link", { name: `Edit ${TITLE}` }).click();
-    await expect(m.getByRole("heading", { level: 1, name: "Edit artist" })).toBeVisible();
+    await expect(m.getByRole("heading", { level: 1, name: "Edit artist" })).toBeVisible(SLOW);
   } else {
     await m.getByRole("link", { name: "Add artist" }).click();
-    await expect(m.getByRole("heading", { level: 1, name: "Add artist" })).toBeVisible();
+    await expect(m.getByRole("heading", { level: 1, name: "Add artist" })).toBeVisible(SLOW);
     await m.locator("#pl-f-title").filter({ visible: true }).fill(TITLE);
   }
 
@@ -1053,24 +1119,40 @@ test("PL-013 (J11): the Program Library publishes to members and comes off again
   // a 1×1 PNG, small, but it travels the same TUS path as a 50 GB film.
   await m.locator("#pl-f-category").filter({ visible: true }).selectOption({ index: 1 });
   await m.locator("#pl-f-email").filter({ visible: true }).fill("e2e@robot-test.invalid");
-  await m.getByLabel("Cover photo (optional)", { exact: true }).setInputFiles({
-    name: "robot-cover.png",
-    mimeType: "image/png",
-    buffer: Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
-      "base64",
-    ),
-  });
+  await coverInput().setInputFiles(pngFile("robot-cover.png", PNG_A));
   const storageCalls: string[] = [];
+  /* The upload token's lifetime and Storage's Upload-Expires, recorded as
+     annotations for the record: hosted settings the code does not assume. */
+  const tokenLifetimes: number[] = [];
+  let uploadExpires: string | null = null;
+  /* The entry save is the only server action that carries the contact email. */
+  let saveRequests = 0;
   m.on("request", (r) => {
-    if (r.url().includes("/storage/v1/upload/resumable")) storageCalls.push(r.method());
+    if (r.url().includes("/storage/v1/upload/resumable")) {
+      storageCalls.push(r.method());
+      const signature = r.headers()["x-signature"];
+      const life = r.method() === "POST" && signature ? jwtLifetime(signature) : null;
+      if (life !== null) tokenLifetimes.push(life);
+    }
+    if (
+      r.method() === "POST" &&
+      r.url().includes(BASE) &&
+      (r.postData() ?? "").includes("e2e@robot-test.invalid")
+    ) {
+      saveRequests += 1;
+    }
+  });
+  m.on("response", (r) => {
+    if (r.url().includes("/storage/v1/upload/resumable") && r.request().method() === "POST") {
+      uploadExpires = r.headers()["upload-expires"] ?? uploadExpires;
+    }
   });
   m.on("console", (msg) => {
     if (msg.type() === "error" && /Content Security Policy/i.test(msg.text())) {
       storageCalls.push(`CSP: ${msg.text()}`);
     }
   });
-  await m.locator(".pl-editor-actions .pl-submit").filter({ visible: true }).click();
+  await submit();
   await m.waitForURL(`**${BASE}?collection=artists&saved=published`, { timeout: 120_000 });
   expect(
     storageCalls.filter((c) => c.startsWith("CSP")),
@@ -1078,6 +1160,13 @@ test("PL-013 (J11): the Program Library publishes to members and comes off again
   ).toHaveLength(0);
   expect(storageCalls, "the cover did not go straight to Storage over TUS").toEqual(
     expect.arrayContaining(["POST", "PATCH"]),
+  );
+  test.info().annotations.push(
+    {
+      type: "upload token lifetime (s)",
+      description: tokenLifetimes.length ? tokenLifetimes.join(", ") : "not seen",
+    },
+    { type: "Upload-Expires", description: uploadExpires ?? "not sent" },
   );
   await expect(robotRow().getByText("Published")).toBeVisible({ timeout: 30_000 });
 
@@ -1116,9 +1205,117 @@ test("PL-013 (J11): the Program Library publishes to members and comes off again
     await p.getByRole("searchbox", { name: "Search the library" }).fill("robot contact");
     await expect(p.locator(".pl-result-set h2")).toContainText(["Artists"]);
 
+    /* What a member's cover route serves, by its bytes. The cover route reads
+       Storage through a signed URL pinned to the object version (0039), so
+       its working at all proves the pin on hosted Storage. */
+    const entryId = /\/api\/program-library\/media\/([0-9a-f-]{36})\/cover/.exec(coverPath ?? "")?.[1];
+    expect(entryId, "the cover URL does not name the entry").toBeTruthy();
+    const coverState = async () => {
+      const r = await p.request.get(coverPath!, { maxRedirects: 0 });
+      return r.status() === 200 ? sha256(await r.body()) : `status ${r.status()}`;
+    };
+    const HASH_A = sha256(Buffer.from(PNG_A, "base64"));
+    const HASH_B = sha256(Buffer.from(PNG_B, "base64"));
+    expect(await coverState(), "the member's cover is not the uploaded file").toBe(HASH_A);
+
+    // PL-015 · a cover is never handed out as a link: only the same-origin
+    // media route streams it (the 303 file route is J13's, with a real file).
+    const viaRoute = await p.request.get(`/api/program-library/file/${entryId}/cover`, {
+      maxRedirects: 0,
+    });
+    expect(viaRoute.status(), "🔴 the file route handed out a cover link").toBe(404);
+
+    // …and the member's own session can ask only yes/no: it cannot read the
+    // path or list the bucket.
+    const member = await robotClient("approved");
+    const allowed = await member.client.rpc("program_library_file_allowed", {
+      p_entry_id: entryId,
+      p_role: "cover",
+    });
+    expect(allowed.error, "program_library_file_allowed() failed for a member").toBeNull();
+    expect(allowed.data, "a member was not allowed a published cover").toBe(true);
+    const listed = await member.client.storage
+      .from("program-library")
+      .list(`entries/${entryId}/cover`);
+    expect((listed.data ?? []).length, "🔴 a member listed library objects").toBe(0);
+    const pathRead = await member.client.rpc("program_library_file_for_user", {
+      p_user: member.userId,
+      p_entry_id: entryId,
+      p_role: "cover",
+    });
+    expect(pathRead.error !== null && pathRead.data === null, "🔴 a member read a raw path").toBe(
+      true,
+    );
+
+    // PL-014 (a) · the save is lost on the way, after cover B uploaded: the
+    // entry is untouched and members still get cover A.
+    await openEditor();
+    await coverInput().setInputFiles(pngFile("robot-cover-b.png", PNG_B));
+    let stopped = 0;
+    const stopSave = async (route: Route) => {
+      const req = route.request();
+      if (req.method() === "POST" && (req.postData() ?? "").includes("e2e@robot-test.invalid")) {
+        stopped += 1;
+        await route.abort();
+        return;
+      }
+      await route.continue();
+    };
+    await m.route(`**${BASE}/**`, stopSave);
+    const uploadsBefore = storageCalls.length;
+    await submit();
+    await expect(m.getByText("Something went wrong. Please try again.").first()).toBeVisible({
+      timeout: 120_000,
+    });
+    await m.unroute(`**${BASE}/**`, stopSave);
+    expect(stopped, "the save was not the request stopped").toBeGreaterThan(0);
+    expect(storageCalls.length, "cover B never uploaded").toBeGreaterThan(uploadsBefore);
+    expect(await coverState(), "🔴 a save that never arrived changed the member's cover").toBe(
+      HASH_A,
+    );
+
+    // (b) the same click again: cover B is still staged, so it does not
+    // upload twice, and the one save that lands swaps it in.
+    const uploadsBeforeRetry = storageCalls.length;
+    await submit();
+    await m.waitForURL(`**${BASE}?collection=artists&saved=changes`, { timeout: 120_000 });
+    expect(storageCalls.length, "the retry uploaded the staged cover again").toBe(
+      uploadsBeforeRetry,
+    );
+    await expect.poll(coverState, { timeout: 60_000 }).toBe(HASH_B);
+
+    // (c) Storage refuses cover C's upload: nothing is saved, and members
+    // still get cover B.
+    await openEditor();
+    await coverInput().setInputFiles(pngFile("robot-cover-c.png", PNG_C));
+    const origin = new URL(baseURL!).origin;
+    const refuseUpload = async (route: Route) => {
+      if (route.request().method() !== "POST") {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        status: 400,
+        contentType: "text/plain",
+        body: "refused by the test",
+        headers: {
+          "access-control-allow-origin": origin,
+          "access-control-expose-headers": "Location, Upload-Offset",
+        },
+      });
+    };
+    await m.route("**/storage/v1/upload/resumable**", refuseUpload);
+    const savesBefore = saveRequests;
+    await submit();
+    await expect(
+      m.getByText("The upload did not finish. Please choose the file again.").first(),
+    ).toBeVisible({ timeout: 180_000 });
+    await m.unroute("**/storage/v1/upload/resumable**", refuseUpload);
+    expect(saveRequests, "🔴 a save went ahead after its upload failed").toBe(savesBefore);
+    expect(await coverState(), "🔴 a refused upload changed the member's cover").toBe(HASH_B);
+
     // Clean up: remove the cover and move it back to draft, in one save.
-    await openList();
-    await m.getByRole("link", { name: `Edit ${TITLE}` }).click();
+    await openEditor();
     await m.getByRole("button", { name: "Remove Cover photo (optional)" }).click();
     await m.getByRole("button", { name: "Move to draft" }).first().click();
     await m.getByRole("dialog").getByRole("button", { name: "Move to draft" }).click();
@@ -1140,9 +1337,277 @@ test("PL-013 (J11): the Program Library publishes to members and comes off again
       const response = await p.request.get(coverPath, { maxRedirects: 0 });
       expect(response.status(), "an unpublished entry's cover still served").toBe(404);
     }
+    const afterDraft = await member.client.rpc("program_library_file_allowed", {
+      p_entry_id: entryId,
+      p_role: "cover",
+    });
+    expect(afterDraft.data, "🔴 a draft entry's file is still allowed to a member").toBe(false);
   } finally {
     if (!cleaned) {
       // Best effort: never leave the robot published.
+      await openList().catch(() => {});
+      const off = m.getByRole("button", { name: `Unpublish · ${TITLE}` });
+      if (await off.count().catch(() => 0)) {
+        await off.click().catch(() => {});
+        await m
+          .getByRole("dialog")
+          .getByRole("button", { name: "Unpublish" })
+          .click()
+          .catch(() => {});
+      }
+    }
+    await admin.close();
+    await approved.close();
+  }
+});
+
+test("PL-016 (J12): an account on the admin roster that is NOT approved gets no admin access — no page, no library RPC, no Storage — and comes off the roster again", async ({
+  browser,
+  baseURL,
+}) => {
+  /* PL1 review round 2, finding 1 (owner decision D-PL1-d): is_admin() means
+     on the roster AND approved. The pending robot is put on the roster, as J8
+     does, and must still get nothing. It ALWAYS comes off again: left there,
+     it would be one approval away from being a real admin on the test
+     project, and AC-003/AC-006 would fail on the next run looking like a
+     breach. */
+  test.setTimeout(240_000);
+  const NO_ENTRY = "00000000-0000-4000-8000-000000000000";
+  const admin = await roleContext(browser, baseURL!, "admin");
+  const m = await admin.newPage();
+  m.on("dialog", (dialog) => void dialog.accept());
+  const pendingContext = await roleContext(browser, baseURL!, "pending");
+  const pp = await pendingContext.newPage();
+  const pendingRow = () =>
+    m.locator("li, tr, article").filter({ hasText: ROLES.pending.email }).first();
+
+  let added = false;
+  let removed = false;
+  try {
+    await m.goto("/admin/content/admins");
+    await m.locator("input[type='email'], input[name*='email']").first().fill(ROLES.pending.email);
+    await m.getByRole("button", { name: /add/i }).first().click();
+    await expect(m.getByText(ROLES.pending.email)).toBeVisible({ timeout: 30_000 });
+    added = true;
+
+    // No admin page answers: the whole admin area asks is_admin(). As AC-006
+    // records, the 404 page can arrive under a 200 (a Next.js soft 404), so
+    // the substance is the page and what was sent, never the status code.
+    const rendersMarker = (body: string, marker: string) =>
+      body.includes(`>${marker}<`) ||
+      body.includes(`\\"children\\":\\"${marker}\\"`) ||
+      body.includes(`"children":"${marker}"`);
+    const ADMIN_PAGE_MARKERS = [...ADMIN_MARKERS, "Program Library"];
+    for (const path of [
+      "/admin/content/program-library",
+      "/admin/content/program-library/new",
+      "/admin/content",
+      "/admin/approvals",
+    ]) {
+      const response = await pp.goto(path);
+      test.info().annotations.push({
+        type: "observed-status (unapproved admin)",
+        description: `${path} -> ${response?.status()}`,
+      });
+      await expect(
+        pp.getByRole("heading", { name: "This page isn’t here." }),
+        `🔴 an unapproved admin reached ${path}`,
+      ).toBeVisible({ timeout: 30_000 });
+      for (const headers of [undefined, { RSC: "1" }] as const) {
+        const { body: raw } = await probe(pendingContext.request, path, headers);
+        for (const marker of ADMIN_PAGE_MARKERS) {
+          expect(
+            rendersMarker(raw, marker),
+            `🔴 admin string "${marker}" sent to an unapproved admin on ${path}${headers ? " (RSC)" : ""}`,
+          ).toBe(false);
+        }
+      }
+    }
+
+    // The database says no too, under the account's own session.
+    const { client: ua } = await robotClient("pending");
+    expect((await ua.rpc("is_admin")).data, "🔴 is_admin() said yes").toBe(false);
+    expect((await ua.rpc("program_library_is_admin")).data, "🔴 the library gate said yes").toBe(
+      false,
+    );
+    expect(
+      ((await ua.rpc("admin_list_program_library")).data ?? []).length,
+      "🔴 the admin list answered an unapproved admin",
+    ).toBe(0);
+    const refusals: [string, Record<string, unknown>][] = [
+      [
+        "admin_begin_program_library_upload",
+        { p_entry_id: NO_ENTRY, p_role: "cover", p_file_name: "x.png", p_file_ext: "png", p_byte_size: 10 },
+      ],
+      ["admin_set_program_library_published", { p_id: NO_ENTRY, p_published: false }],
+      [
+        "admin_save_program_library_entry",
+        {
+          p_id: null,
+          p_collection: "artists",
+          p_fields: { title: "ROBOT TEST should never exist" },
+          p_status: "draft",
+          p_remove: null,
+          p_uploads: null,
+        },
+      ],
+      ["admin_claim_stale_program_library_uploads", {}],
+    ];
+    for (const [fn, args] of refusals) {
+      const result = await ua.rpc(fn, args);
+      expect(result.error?.code, `🔴 ${fn} did not refuse an unapproved admin`).toBe("42501");
+    }
+    const objects = await ua.storage.from("program-library").list("entries");
+    expect((objects.data ?? []).length, "🔴 an unapproved admin listed library objects").toBe(0);
+
+    // Off the roster again; the store ends exactly as it started.
+    await m.goto("/admin/content/admins");
+    await pendingRow().getByRole("button", { name: "Remove" }).click();
+    await expect(m.getByText(ROLES.pending.email)).toHaveCount(0, { timeout: 30_000 });
+    removed = true;
+  } finally {
+    if (added && !removed) {
+      try {
+        await m.goto("/admin/content/admins");
+        if (await pendingRow().count()) {
+          await pendingRow().getByRole("button", { name: "Remove" }).click();
+          await expect(m.getByText(ROLES.pending.email)).toHaveCount(0, { timeout: 30_000 });
+        }
+      } catch {
+        /* swallowed: the assertion that brought us here is the real report */
+      }
+    }
+    await admin.close();
+    await pendingContext.close();
+  }
+});
+
+test("PL-015 (J13): a published exhibition file reaches a member only as a 303 to one 60-second link for the exact checked object, which the member cannot sign again", async ({
+  browser,
+  baseURL,
+}) => {
+  /* PL1 review round 2, finding 3 (D-PL1-c). One robot exhibition, reused
+     across runs like J11's contact, always left as a DRAFT with no file. The
+     PDF is a few bytes; it travels the same path as a 2 GB package. */
+  test.setTimeout(480_000);
+  const TITLE = "E2E Robot Exhibition";
+  const BASE = "/admin/content/program-library";
+  const PDF = Buffer.from("%PDF-1.4\n% ROBOT TEST exhibition file (please ignore)\n%%EOF\n");
+  const PDF_HASH = sha256(PDF);
+  const SLOW = { timeout: 30_000 };
+  const admin = await roleContext(browser, baseURL!, "admin");
+  const m = await admin.newPage();
+  m.on("dialog", (dialog) => void dialog.accept());
+  const approved = await roleContext(browser, baseURL!, "approved");
+  const p = await approved.newPage();
+  const robotRow = () => m.getByRole("row").filter({ hasText: TITLE });
+  const openList = async () => {
+    await m.goto(`${BASE}?collection=exhibitions`);
+    await expect(m.getByRole("heading", { level: 1, name: "Program Library" })).toBeVisible(SLOW);
+  };
+
+  await openList();
+  if (await m.getByRole("button", { name: `Unpublish · ${TITLE}` }).count()) {
+    await m.getByRole("button", { name: `Unpublish · ${TITLE}` }).click();
+    await m.getByRole("dialog").getByRole("button", { name: "Unpublish" }).click();
+    await expect(robotRow().getByText("Draft")).toBeVisible(SLOW);
+  }
+  if (await robotRow().count()) {
+    await m.getByRole("link", { name: `Edit ${TITLE}` }).click();
+    await expect(m.getByRole("heading", { level: 1, name: "Edit exhibition" })).toBeVisible(SLOW);
+  } else {
+    await m.getByRole("link", { name: "Add exhibition" }).filter({ visible: true }).click();
+    await expect(m.getByRole("heading", { level: 1, name: "Add exhibition" })).toBeVisible(SLOW);
+    await m.locator("#pl-f-title").filter({ visible: true }).fill(TITLE);
+  }
+  await m.locator("#pl-f-category").filter({ visible: true }).selectOption({ index: 1 });
+  await m.locator("#pl-f-creator").filter({ visible: true }).fill("ROBOT TEST curator");
+  await m.getByLabel("Upload file", { exact: true }).check();
+  await m
+    .getByLabel("Exhibition file", { exact: true })
+    .setInputFiles({ name: "robot-exhibition.pdf", mimeType: "application/pdf", buffer: PDF });
+  await m.locator(".pl-editor-actions .pl-submit").filter({ visible: true }).click();
+  await m.waitForURL(`**${BASE}?collection=exhibitions&saved=published`, { timeout: 120_000 });
+
+  let cleaned = false;
+  try {
+    // The member finds it and its download link names the gated route only.
+    let fileHref: string | null = null;
+    await expect
+      .poll(
+        async () => {
+          await p.goto("/program/library/exhibitions");
+          return p.getByRole("button", { name: `View details for ${TITLE}` }).count();
+        },
+        { timeout: 60_000 },
+      )
+      .toBeGreaterThan(0);
+    await p.getByRole("button", { name: `View details for ${TITLE}` }).first().click();
+    const link = p
+      .getByRole("dialog")
+      .locator('a[href*="/api/program-library/file/"][href$="/exhibition"]')
+      .first();
+    await expect(link).toBeAttached(SLOW);
+    fileHref = await link.getAttribute("href");
+    const entryId = /\/file\/([0-9a-f-]{36})\/exhibition$/.exec(fileHref ?? "")?.[1];
+    expect(entryId, "the download link does not name the entry").toBeTruthy();
+
+    // The route: a 303, never cached, never referred, to a 60-second link.
+    const viaRoute = await p.request.get(fileHref!, { maxRedirects: 0 });
+    expect(viaRoute.status(), "the member's file route").toBe(303);
+    expect(viaRoute.headers()["referrer-policy"]).toBe("no-referrer");
+    expect(viaRoute.headers()["cache-control"] ?? "").toContain("no-store");
+    const location = new URL(viaRoute.headers()["location"] ?? "about:blank");
+    expect(
+      jwtLifetime(location.searchParams.get("token") ?? ""),
+      "the signed link does not live 60 seconds",
+    ).toBe(60);
+    const objectPath =
+      decodeURIComponent(location.pathname).split("/object/sign/program-library/")[1] ?? "";
+    expect(objectPath, "the link does not name this entry's exhibition object").toMatch(
+      new RegExp(`^entries/${entryId}/exhibition/[0-9a-f-]{36}\\.pdf$`),
+    );
+    // Fetched with no cookie and no Preview header: the link alone is the key,
+    // and it serves exactly the bytes the server checked.
+    const plain = await playwrightRequest.newContext();
+    try {
+      const fetched = await plain.get(location.toString());
+      expect(fetched.status(), "the version-pinned link did not serve").toBe(200);
+      expect(sha256(await fetched.body()), "the link served other bytes").toBe(PDF_HASH);
+    } finally {
+      await plain.dispose();
+    }
+
+    // The member's own session, knowing the exact path, still cannot sign it.
+    const member = await robotClient("approved");
+    const allowed = await member.client.rpc("program_library_file_allowed", {
+      p_entry_id: entryId,
+      p_role: "exhibition",
+    });
+    expect(allowed.data, "a member was not allowed a published exhibition file").toBe(true);
+    const selfSigned = await member.client.storage
+      .from("program-library")
+      .createSignedUrl(objectPath, 3600);
+    expect(selfSigned.data, "🔴 a member signed a library object directly").toBeNull();
+    const downloaded = await member.client.storage.from("program-library").download(objectPath);
+    expect(downloaded.data, "🔴 a member downloaded a library object directly").toBeNull();
+
+    // Clean up: remove the file and move it back to draft, in one save.
+    await openList();
+    await m.getByRole("link", { name: `Edit ${TITLE}` }).click();
+    await expect(m.getByRole("heading", { level: 1, name: "Edit exhibition" })).toBeVisible(SLOW);
+    await m.getByRole("button", { name: "Remove Exhibition file" }).click();
+    await m.getByRole("button", { name: "Move to draft" }).first().click();
+    await m.getByRole("dialog").getByRole("button", { name: "Move to draft" }).click();
+    await m.waitForURL(`**${BASE}?collection=exhibitions&saved=draft`, { timeout: 60_000 });
+    await expect(robotRow().getByText("Draft")).toBeVisible(SLOW);
+    cleaned = true;
+
+    // A new link is refused at once.
+    const after = await p.request.get(fileHref!, { maxRedirects: 0 });
+    expect(after.status(), "🔴 a draft exhibition's file still links").toBe(404);
+  } finally {
+    if (!cleaned) {
       await openList().catch(() => {});
       const off = m.getByRole("button", { name: `Unpublish · ${TITLE}` });
       if (await off.count().catch(() => 0)) {

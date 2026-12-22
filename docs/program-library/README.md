@@ -18,7 +18,7 @@ The Program Library is a private collection of **films, exhibitions and contacts
 | `/admin/content/program-library` | admin | The manager: five tabs, search, status filter, Add, Edit, Publish, Unpublish |
 | `/admin/content/program-library/new?collection=…` · `/[id]` | admin | The full-page editor |
 
-A pending or declined account gets its notice on every library page, as on the toolkit pages. Anyone signed out is sent to sign in. A non-admin gets the not-found page on the admin routes.
+A pending or declined account gets its notice on every library page, as on the toolkit pages. Anyone signed out is sent to sign in. A non-admin gets the not-found page on the admin routes, and so does an account on the admin roster that is not approved (D-PL1-d).
 
 ## The collections
 
@@ -34,17 +34,17 @@ Every entry may also carry a cover photo (contacts without one show a monogram),
 
 1. Content admin → **Program Library**, pick the collection's tab, press **Add …**.
 2. Fill the left panel (details; **More details** shows the optional fields) and the right panel (contact details or access & files). Only a name or title is needed to **Save draft**.
-3. **Publish** checks the entry is complete and says what is missing, on the field itself. A published entry is visible to every approved member at once; **Unpublish** (or **Move to draft** in the editor) takes it away at once and stops new downloads.
+3. **Publish** checks the entry is complete and says what is missing, on the field itself. A published entry is visible to every approved member at once; **Unpublish** (or **Move to draft** in the editor) takes it away at once and stops new downloads. Nothing changes for members until **Save** commits: a new file uploads first and waits, staged, and goes live with the save (or not at all, if the save fails).
 4. Large files upload straight from the browser with a progress bar, and resume if the connection drops. Leaving the editor with unsaved changes asks first.
 
 Nothing a member does is saved: no favourites, ratings, bookings or submissions (out of scope by design).
 
 ## How it is built (for engineers)
 
-- **Data:** `supabase/sql/migrations/0037_program_library.up.sql`, plus `0038_program_library_upload_path.up.sql` (the admin-only read of a pending upload's reserved path, so finishing an upload trusts the database and not the browser). Four default-deny tables (RLS on, no policies, no client grants), reached only through `SECURITY DEFINER` functions with a pinned `search_path`. Members call `get_program_library_entries()` and the server calls `get_program_library_file()`, both approval-gated and returning published entries only. Admin functions are `admin_*`, each gated on `is_admin()`.
+- **Data:** `supabase/sql/migrations/0037_program_library.up.sql`, plus `0038_program_library_upload_path.up.sql` (the admin-only read of a pending upload's reserved path, so finishing an upload trusts the database and not the browser). Four default-deny tables (RLS on, no policies, no client grants), reached only through `SECURITY DEFINER` functions with a pinned `search_path`. `0039_program_library_review_r2.up.sql` (review round 2) makes an admin mean on the roster AND approved, keeps uploads staged until the save, and moves file signing and upload acceptance to the server. Members call `get_program_library_entries()` (approval-gated, published entries only) and `program_library_file_allowed()` (yes or no, never a path). The bucket has no member Storage policy. Admin functions are `admin_*`, each gated on `program_library_is_admin()`. Two functions are open to the server's key only: `program_library_file_for_user()` and the upload seal/accept.
 - **Server reads:** `src/lib/program-library/data.ts` (server-only, fails closed to an error state, never to someone else's data). The client never receives a storage path, a bucket name or a draft.
-- **Files:** `src/lib/program-library/file-access.ts` and the two routes under `src/app/api/program-library/`. Downloads 303 to a 60-second signed URL; covers stream same-origin.
-- **Admin writes and uploads:** `src/lib/program-library/admin-actions.ts` (server actions) and `tus-upload.ts` (the browser's resumable client). The upload contract: begin (the server reserves the path) → upload → finish (size and first bytes checked, then the row is repointed) → the old object is removed.
+- **Files:** `src/lib/program-library/file-access.ts` and the two routes under `src/app/api/program-library/`. The caller's session decides; then `privileged.ts`, the one module allowed the server's secret key (D-PL1-c), names that one object and signs it. Downloads 303 to a 60-second URL pinned to the checked object version; covers stream same-origin.
+- **Admin writes and uploads:** `src/lib/program-library/admin-actions.ts` (server actions) and `tus-upload.ts` (the browser's resumable client). The upload contract: begin (the server reserves the path) → upload → finish (the server seals the reservation, checks size and first bytes, and accepts it, staged) → **Save** registers the staged files with the fields and status in one transaction → only then are the old objects removed.
 - **UI:** `src/components/program-library/**`, styles in `src/styles/program-library.css`, scoped under `.pl`.
-- **Tests:** `tests/e2e/program-library.spec.ts` and journey J11 in `tests/e2e/journeys.spec.ts`; lines PL-001 to PL-013 in [`../FEATURE-LIST.md`](../FEATURE-LIST.md) §I.
+- **Tests:** `tests/e2e/program-library.spec.ts` and journeys J11, J12 and J13 in `tests/e2e/journeys.spec.ts`; lines PL-001 to PL-016 in [`../FEATURE-LIST.md`](../FEATURE-LIST.md) §I.
 - **Not in the Ctrl/⌘+K search.** The global search indexes the toolkit only; the library has its own search. Adding the library to it is a possible follow-up, not part of PL1.
