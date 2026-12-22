@@ -469,3 +469,108 @@ All four findings were checked against the code and hold. ① The `0039` admin D
 - **Not done:** `0040`'s down was not rehearsed on TEST (the confirmation expired unanswered); its blocks are copied by line range from `0039`, `0024` and `0010`, and it checks its own post-conditions before committing.
 - **Evidence:** full Launch Gate on the Preview of `94052a6` (specs of `21fb47d`): 190/190 at the first attempt, 0 retries. TEST probes: `0040` 45/45, `0039` 89/89. Production untouched (`0034`).
 - **Round 4 pinned:** `220eacd54a0b3136b0b6c08cac92ec20b84964bb..b90c9c2bc9bb8e1a99af94d12f10700d95106262`.
+
+## Round 4 — Codex · 2026-12-22 · REQUEST CHANGES
+
+### Confirmed range
+
+`220eacd54a0b3136b0b6c08cac92ec20b84964bb..b90c9c2bc9bb8e1a99af94d12f10700d95106262`
+
+Both SHAs resolve. The supplied base is the merge-base. The range contains 26 commits and 83 changed files, with 16,075 insertions and 51 deletions.
+
+### Scope match
+
+Confirmed. All 83 changed files match the expected paths. The subsequent working-tree HEAD `d0b8226` differs from the reviewed head only in the review document. It was excluded from the implementation review.
+
+### Files and context inspected
+
+- `AGENTS.md` first, the round-4 brief, previous review records and build-side responses.
+- The PL1 sprint record, library README and deployment instructions, relevant PROJECT-STATUS decisions and residual risks, ROADMAP, SECURITY-CHECKLIST, WORKFLOW and Supabase safety instructions.
+- Migrations `0037`–`0040`, their rollback files and all eight verification scripts. Existing approval, admin-management and toolkit Storage definitions were consulted where the diff depends on them.
+- All changed member and admin routes, both file handlers, library components and supporting modules, including upload staging, TUS renewal, validation, signing and the privileged server boundary.
+- CSP, ESLint restrictions, toolkit navigation, search destinations, reader back links, CMS revalidation and copy checker changes.
+- PL1 e2e specifications and journeys J11–J13 as supporting evidence.
+
+### Commands and evidence
+
+| Check | Result |
+|---|---|
+| Git SHA resolution, merge-base, commit count and changed paths | Passed |
+| TypeScript with `--noEmit --incremental false` | Passed |
+| ESLint with `--no-cache` | Passed |
+| Copy checker with `--without-delivery` | 45 checks passed, partial coverage |
+| Secret-key source and importer search | Only `privileged.ts` reads the key, with the two permitted importers |
+| Existing `.next/static` secret-prefix scan | No matches |
+| `0040` rollback definition comparison | All four restored functions and both policies matched their earlier definitions |
+| `0039` rollback definition comparison | All 19 restored function and policy definitions matched |
+| Isolated execution of pinned member metadata and page functions | Passed for signed-out and unapproved callers |
+| Final Storage-policy reconstruction | Four policies present. Three satisfy the `0039` verification expression, confirming Finding 3 |
+| Final tracked working-tree check | Clean |
+
+The local checks used already-installed project binaries. No installation, migration, database write, repository edit, staging, commit, push or merge was performed.
+
+The recorded Preview run reports 190/190 passing at `94052a6` using the `21fb47d` specifications. I verified that subsequent application-source changes through the reviewed head are comments only. The recorded TEST results are 45/45 for `0040` and 89/89 for `0039`.
+
+I did not independently execute the production build, credential-dependent e2e suite, hosted Storage operations or database probes. The `0040` down rehearsal remains outstanding. Full owner-document fidelity was not independently established. The existing CI audit failure remains outside this diff.
+
+### Previous findings — disposition
+
+| Round | Finding | Disposition |
+|---|---|---|
+| 1 | CMS navigation retains the wrong CSP | Closed. Full document navigation and route-scoped CSP remain intact. |
+| 1 | Browser-supplied upload path trusted | Closed. Finish, renewal and cleanup use database-resolved paths. |
+| 1 | Long uploads cannot renew expired tokens | Closed in implementation. The documented two-hour live-test gap remains. |
+| 2 | Unapproved roster member retains admin access | Closed. Global and library-specific authorization require approval. |
+| 2 | Replacement becomes visible before final save | Closed in the editor and save transaction. Finding 1 identifies a separate Storage integrity gap. |
+| 2 | Members can obtain raw paths and sign independently | Closed. Direct member Storage access and the path-returning member RPC are removed. |
+| 2 | Direct finish bypasses content verification | Closed for new registrations. Service-only seal and acceptance are required. |
+| 2 | Production verification fails when objects are absent | Closed by inspection. Finding 3 concerns a separate final-schema verification failure. |
+| 3 | Approved admin can destroy registered objects | Partially closed. Direct DELETE and UPDATE policies are corrected. Previously issued overwrite authority remains a problem under Finding 1. |
+| 3 | Last approved administrator can be lost | Closed by inspection. Both operations take the same self-exclusive roster lock, recheck the caller and preserve an approved administrator. |
+| 3 | Unchecked legacy objects become trusted | Partially closed. The trigger and both application file reads enforce attestation. Direct admin Storage access remains under Finding 2. |
+| 3 | Denied responses disclose library structure | Closed. The isolated checks returned zero library titles, zero collection lookups and zero entry reads for both denied profile states across seven library addresses. The loading fallback is neutral. |
+
+### Hunt-list results
+
+- **1–4 — Approval, admin authorization, isolation and RLS.** Page-body gates precede protected reads and JSX. Denied metadata is neutral. The four library tables retain default-deny RLS. Unauthorized admin list reads return empty results, while protected writes reject unauthorized callers.
+- **5–7 — Publication, Storage and replacement.** Save validation, staging, atomic registration, duplicate rejection and cleanup ordering are sound in the application flow. Findings 1 and 2 prevent full closure at the Storage boundary.
+- **8–10 — Download issuance, validation and secrets.** The server verifies the caller, checks authorization before privileged access, rechecks the exact object version and signs for 60 seconds. Attachment handling, PDF-only inline preview, cover restrictions, private caching, uniform refusal responses and URL validation remain intact.
+- **11 — Round-3 migration.** The stamp trigger handles insert and repoint correctly. The rollback definitions match, and `0039` refuses rollback while `0040` is present. The final verification conflict is detailed below.
+- **12 — Regressions.** Toolkit navigation, hash forwarding, search destinations, reader back links, CMS revalidation and the 4 · 22 · 83 figures remain intact.
+
+### Finding 1 — An overwrite-capable signed upload can outlive the reservation and damage a registered file
+
+- **Severity:** High · **Merge call:** Blocking
+- **Location:** `supabase/sql/migrations/0039_program_library_review_r2.up.sql:176–203`, `supabase/sql/migrations/0040_program_library_review_r3.up.sql:70–89`, `src/lib/program-library/admin-actions.ts:325–329, 382–389` · `/admin/content/program-library`.
+- **Issue:** The application correctly requests signed upload tokens without overwrite permission. However, the approved admin's own Storage permissions also authorize upload signing for an open reservation. Those policies do not enforce the application's no-overwrite choice. Supabase supports overwrite-enabled signed uploads. Its signing implementation records that permission in the token, and its signed-upload handler subsequently honours that authority independently of the original session's current policy eligibility.
+- **Why it matters:** `0040` closes ordinary session-based UPDATE and DELETE access to registered objects. It cannot retrospectively withdraw overwrite authority already granted by a signed upload token. The object-version comparison correctly prevents the replacement bytes from being served. The published file nevertheless becomes unavailable because the registered version no longer matches the current object.
+- **Failure scenario:** An overwrite-capable upload authorization issued while a reservation is open remains valid after the corresponding file has been checked, registered and published. A later overwrite invalidates the registered object identity without an entry save.
+- **Suggested fix:** Enforce the no-overwrite rule at the authorization boundary. Prevent admin sessions from independently obtaining overwrite-capable signed upload authority for eventual registered objects, or separate upload staging from final immutable object registration. Preserve resumable renewal and the owner-approved privileged boundary. Add a hosted Storage regression test covering authorization retained across registration.
+- **Confidence:** High for the policy and upstream implementation analysis. The hosted behaviour was not independently exercised.
+
+### Finding 2 — Direct admin Storage access bypasses the new quarantine requirement
+
+- **Severity:** High · **Merge call:** Blocking
+- **Location:** `supabase/sql/migrations/0039_program_library_review_r2.up.sql:191–194`, `supabase/sql/migrations/0040_program_library_review_r3.up.sql:223–261, 276–341`, `supabase/sql/verification/0040_verify_TEST_db_only.sql:107–120` · library Storage and file routes.
+- **Issue:** `0040` correctly requires `attested_at` in both application file-resolution functions. It leaves the existing admin SELECT policy unchanged. That policy authorizes an approved admin across the entire bucket without checking attestation or reservation state. Supabase's Storage access-control documentation confirms that a matching SELECT policy permits direct listing and downloading.
+- **Why it matters:** A quarantined object remains accessible through an approved admin's Storage session despite both application file reads refusing it. This contradicts round 3's explicit requirement that an unstamped registered file must be unavailable to anyone, admins included. This is separate from accepted issue #31, which concerns an unavailable file continuing to count towards an entry's publication readiness.
+- **Failure scenario:** A rollback and reapplication leaves existing file rows unstamped. The application refuses their downloads, but the bucket-wide admin SELECT policy still permits direct access to the underlying objects.
+- **Suggested fix:** Restrict the admin SELECT policy so registered objects require valid attestation and matching object identity. Preserve the narrowly required access for checking pending uploads and deleting released objects. Extend the TEST probes to verify direct Storage reads of quarantined objects under an approved admin session.
+- **Confidence:** High.
+
+### Finding 3 — The required production verification reports a failure after a correct `0040` deployment
+
+- **Severity:** Medium · **Merge call:** Fix before merge
+- **Location:** `supabase/sql/verification/0039_verify_PROD_safe_readonly.sql:48–57`, `supabase/sql/migrations/0040_program_library_review_r3.up.sql:56–68, 86–89`, `supabase/sql/verification/0040_verify_PROD_safe_readonly.sql:4–13` · production deployment verification.
+- **Issue:** Check 3 of the `0039` verification requires all four Storage policies to contain the literal expression `program_library_is_admin`. After `0040`, the DELETE policy calls `program_library_object_releasable`. That helper correctly performs the admin check internally, but the policy expression itself no longer contains `program_library_is_admin`. Reconstructing the final policies from the pinned migrations: SELECT yes, INSERT yes, UPDATE yes, DELETE no. The verification consequently reports three matching policies where it requires four.
+- **Why it matters:** The deployment instructions require every `0039` verification row to pass after all four migrations. Following those instructions produces a failure on a correctly migrated database. The reported `0040` 9/9 and `0039` TEST 89/89 results do not exercise this particular production-safe verification assertion.
+- **Failure scenario:** The owner applies all four migrations successfully and runs the required production-safe verification. Row 3 returns false, preventing the documented deployment gate from being satisfied.
+- **Suggested fix:** Make the verification recognize both schema states. Under `0040`, verify DELETE through the releasable helper and independently confirm that the helper enforces approved-admin authorization. Retain the four-policy count and absence of a member policy. Run the entire production-safe verification set against the final TEST schema.
+- **Confidence:** High. The mismatch follows directly from the final policy definitions and verification predicate.
+
+> **Verdict: REQUEST CHANGES** — The admin lockout and metadata fixes hold, but signed-upload overwrite authority, direct access to quarantined objects and the production verification conflict remain unresolved.
+> Reviewed range: `220eacd54a0b3136b0b6c08cac92ec20b84964bb..b90c9c2bc9bb8e1a99af94d12f10700d95106262` · Reviewed by Codex on 2026-12-22.
+
+### Build-side triage of round 4
+
+All three findings were checked and hold. ③ was confirmed directly on TEST: the final DELETE policy reads `bucket_id = 'program-library' AND program_library_object_releasable(name)`, so row 3 of the `0039` production verification counts 3 of 4; the build side ran the `0040` verifications on TEST but not the earlier production verifications against the final schema, which is how it was missed. ① and ② are being designed against the Storage service's actual source (how upload signing tests permission, which role the signed-upload handler writes as, and the order of the byte write and the row update) before any change. Fixes follow in a new migration, `0041` (`0037`–`0040` are applied on TEST and are not edited).

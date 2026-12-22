@@ -91,6 +91,72 @@ function jwtLifetime(token: string): number | null {
   }
 }
 
+/* A signed token's claims, never the token itself. */
+function jwtClaims(token: string): Record<string, unknown> | null {
+  try {
+    return JSON.parse(
+      Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8"),
+    ) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+/* What Storage says about a bad or expired token. A refusal that matches this
+   proves nothing about the guard, so J14 treats it as a broken test. */
+const TOKEN_REFUSAL = /signature|jwt|"exp"|exp" claim|token|expired/i;
+/* TUS Upload-Metadata: comma-joined "key base64(value)" pairs. */
+function tusMeta(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const pair of (header ?? "").split(",")) {
+    const [k, v = ""] = pair.trim().split(" ");
+    if (k) out[k] = Buffer.from(v, "base64").toString("utf8");
+  }
+  return out;
+}
+/* One resumable upload straight to Storage with a given signed token: create,
+   then one PATCH, exactly as src/lib/program-library/tus-upload.ts sends them.
+   Node's fetch, so neither the Preview bypass header nor a cookie goes to
+   Supabase. Response bodies are only regex-tested, never printed. */
+async function tusAttempt(objectName: string, token: string, bytes: Buffer, upsert: boolean) {
+  const ep = `${process.env.NEXT_PUBLIC_SUPABASE_URL!.replace(/\/+$/, "")}/storage/v1/upload/resumable/sign`;
+  const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
+  const h = {
+    "Tus-Resumable": "1.0.0",
+    apikey: process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+    "x-signature": token,
+  };
+  const created = await fetch(ep, {
+    method: "POST",
+    headers: {
+      ...h,
+      "Upload-Length": String(bytes.length),
+      "x-upsert": String(upsert),
+      "Upload-Metadata": [
+        `bucketName ${b64("program-library")}`,
+        `objectName ${b64(objectName)}`,
+        `contentType ${b64("image/png")}`,
+        `cacheControl ${b64("3600")}`,
+      ].join(","),
+    },
+  });
+  const createBody = (await created.text()).slice(0, 300);
+  if (created.status !== 201) {
+    return { create: created.status, patch: null as number | null, body: createBody };
+  }
+  const url = new URL(created.headers.get("location") ?? "", ep);
+  expect(url.host, "TUS Location left the Supabase origin").toBe(new URL(ep).host);
+  const patched = await fetch(url, {
+    method: "PATCH",
+    headers: {
+      ...h,
+      "Upload-Offset": "0",
+      "Content-Type": "application/offset+octet-stream",
+    },
+    body: new Uint8Array(bytes),
+  });
+  return { create: 201, patch: patched.status, body: (await patched.text()).slice(0, 300) };
+}
+
 test("FM-002 (J1): the contact form works end to end — one marked-TEST email to HQ", async ({
   page,
 }) => {
@@ -1616,6 +1682,248 @@ test("PL-015 (J13): a published exhibition file reaches a member only as a 303 t
     cleaned = true;
   } finally {
     if (!cleaned) {
+      await openList().catch(() => {});
+      const off = m.getByRole("button", { name: `Unpublish · ${TITLE}` });
+      if (await off.count().catch(() => 0)) {
+        await off.click().catch(() => {});
+        await m
+          .getByRole("dialog")
+          .getByRole("button", { name: "Unpublish" })
+          .click()
+          .catch(() => {});
+      }
+    }
+    await admin.close();
+    await approved.close();
+  }
+});
+
+test("PL-017 (J14): an overwrite-capable upload token minted while a reservation was open cannot change or remove the file once it is registered — over PUT or TUS — and members keep its bytes", async ({
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(480_000);
+  /* PL1 review round 4, finding 1, on hosted Storage. While the editor's
+     cover upload is in flight, the admin robot's own session mints a SECOND
+     upload token for the same reserved path, this one overwrite-capable
+     (createSignedUploadUrl with upsert). Storage honours such a token as its
+     own privileged role, past every policy, so only 0041's guard on
+     storage.objects can refuse it once the file is registered. J11's robot
+     entry is reused and left a draft with no file. */
+  const TITLE = "E2E Robot Contact";
+  const BASE = "/admin/content/program-library";
+  const BUCKET = "program-library";
+  const SLOW = { timeout: 30_000 };
+  const COVER_RE = /^entries\/([0-9a-f-]{36})\/cover\/[0-9a-f-]{36}\.png$/;
+  const HASH_A = sha256(Buffer.from(PNG_A, "base64"));
+  const admin = await roleContext(browser, baseURL!, "admin");
+  const m = await admin.newPage();
+  m.on("dialog", (dialog) => void dialog.accept());
+  const approved = await roleContext(browser, baseURL!, "approved");
+  const p = await approved.newPage();
+  /* Signed in before the upload, so the held request waits only for the mint. */
+  const robot = await robotClient("admin");
+  const store = robot.client.storage.from(BUCKET);
+  /* Filled inside a route callback; tokens are kept in memory only. */
+  const seen: {
+    objectName?: string;
+    appToken?: string;
+    upsertToken?: string;
+    mintError?: string;
+    host?: string;
+  } = {};
+
+  const openList = async () => {
+    await m.goto(`${BASE}?collection=artists`);
+    await expect(m.getByRole("heading", { level: 1, name: "Program Library" })).toBeVisible(SLOW);
+  };
+  const robotRow = () => m.getByRole("row").filter({ hasText: TITLE });
+  const openEditor = async () => {
+    await openList();
+    await m.getByRole("link", { name: `Edit ${TITLE}` }).click();
+    await expect(m.getByRole("heading", { level: 1, name: "Edit artist" })).toBeVisible(SLOW);
+  };
+  const coverInput = () => m.getByLabel("Cover photo (optional)", { exact: true });
+  const submit = () => m.locator(".pl-editor-actions .pl-submit").filter({ visible: true }).click();
+
+  // Into the editor from the content hub (a full document load, so the
+  // upload CSP applies), recovering from a crashed earlier run as J11 does.
+  await m.goto("/admin/content");
+  await m.getByRole("link", { name: /Program Library/ }).click();
+  await expect(m.getByRole("heading", { level: 1, name: "Program Library" })).toBeVisible(SLOW);
+  await m.getByRole("button", { name: "Artists", exact: true }).filter({ visible: true }).click();
+  await expect(m.getByRole("link", { name: "Add artist" }).filter({ visible: true })).toBeVisible(
+    SLOW,
+  );
+  if (await m.getByRole("button", { name: `Unpublish · ${TITLE}` }).count()) {
+    await m.getByRole("button", { name: `Unpublish · ${TITLE}` }).click();
+    await m.getByRole("dialog").getByRole("button", { name: "Unpublish" }).click();
+    await expect(robotRow().getByText("Draft")).toBeVisible({ timeout: 30_000 });
+  }
+  if (await robotRow().count()) {
+    await m.getByRole("link", { name: `Edit ${TITLE}` }).click();
+    await expect(m.getByRole("heading", { level: 1, name: "Edit artist" })).toBeVisible(SLOW);
+  } else {
+    await m.getByRole("link", { name: "Add artist" }).click();
+    await expect(m.getByRole("heading", { level: 1, name: "Add artist" })).toBeVisible(SLOW);
+    await m.locator("#pl-f-title").filter({ visible: true }).fill(TITLE);
+  }
+  await m.locator("#pl-f-category").filter({ visible: true }).selectOption({ index: 1 });
+  await m.locator("#pl-f-email").filter({ visible: true }).fill("e2e@robot-test.invalid");
+  await coverInput().setInputFiles(pngFile("robot-cover.png", PNG_A));
+
+  // Hold the editor's FIRST resumable create. The reservation is open and
+  // unsealed until that upload finishes, which is the window of finding 1:
+  // mint the overwrite-capable token in it, then let the upload go on.
+  const hold = async (route: Route) => {
+    const req = route.request();
+    if (req.method() === "POST" && seen.objectName === undefined) {
+      const meta = tusMeta(req.headers()["upload-metadata"]);
+      seen.objectName = meta.objectName ?? "";
+      seen.appToken = req.headers()["x-signature"];
+      seen.host = new URL(req.url()).host;
+      if (meta.bucketName === BUCKET && COVER_RE.test(seen.objectName)) {
+        const minted = await store.createSignedUploadUrl(seen.objectName, { upsert: true });
+        seen.upsertToken = minted.data?.token;
+        seen.mintError = minted.error ? minted.error.name : undefined;
+      }
+    }
+    await route.continue();
+  };
+  await m.route("**/storage/v1/upload/resumable**", hold);
+  await submit();
+  await m.waitForURL(`**${BASE}?collection=artists&saved=published`, { timeout: 120_000 });
+  await m.unroute("**/storage/v1/upload/resumable**", hold);
+  await expect(robotRow().getByText("Published")).toBeVisible(SLOW);
+
+  let cleaned = false;
+  const path = seen.objectName ?? "";
+  const entryId = COVER_RE.exec(path)?.[1];
+  const coverPath = `/api/program-library/media/${entryId}/cover`;
+  const coverState = async () => {
+    const r = await p.request.get(coverPath, { maxRedirects: 0 });
+    return r.status() === 200 ? sha256(await r.body()) : `status ${r.status()}`;
+  };
+  try {
+    // Preconditions: without them a refusal below would prove nothing.
+    expect(entryId, "the editor's first resumable upload was not this cover").toBeTruthy();
+    expect(seen.host, "the robot client and the Preview use different Supabase projects").toBe(
+      new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).host,
+    );
+    expect(
+      seen.mintError,
+      "precondition: the admin session could not mint an overwrite-capable token for an open reservation (finding 1 is not reproducible here: record it, do not call it fixed)",
+    ).toBeUndefined();
+    const claims = jwtClaims(seen.upsertToken ?? "");
+    if (claims && "upsert" in claims) {
+      expect(claims.upsert, "the minted token is not overwrite-capable").toBe(true);
+    } else {
+      test.info().annotations.push({ type: "upsert claim", description: "not in the token payload" });
+    }
+    expect(
+      jwtClaims(seen.appToken ?? "")?.upsert ?? false,
+      "🔴 the app minted an overwrite-capable upload token",
+    ).toBe(false);
+    for (const t of [seen.appToken, seen.upsertToken]) {
+      expect(
+        Number(jwtClaims(t ?? "")?.exp) * 1000,
+        "a token expires before the attack: it would fail for the wrong reason",
+      ).toBeGreaterThan(Date.now() + 120_000);
+    }
+
+    // Registered and published: members get A, and the admin session can
+    // still read the stamped object it registered (finding 2's non-regression).
+    await expect.poll(coverState, { timeout: 60_000 }).toBe(HASH_A);
+    const before = await store.info(path);
+    expect(before.error, "the admin session cannot read the registered, stamped cover").toBeNull();
+    expect(before.data?.id, "Storage did not report the cover's id").toBeTruthy();
+
+    const B = Buffer.from(PNG_B, "base64");
+    const C = Buffer.from(PNG_C, "base64");
+    const status = (e: unknown) => {
+      const x = e as { status?: number; statusCode?: string } | null;
+      return x?.statusCode ?? x?.status ?? "none";
+    };
+
+    // Canaries, with the app's own token (no overwrite) on both channels:
+    // Storage must answer "already exists", not "bad token", which proves the
+    // path, the token and the metadata are live for the attack below.
+    const canaryPut = await store.uploadToSignedUrl(path, seen.appToken!, B, {
+      contentType: "image/png",
+    });
+    expect(canaryPut.error, "🔴 the app's own token overwrote a registered cover").not.toBeNull();
+    expect(
+      TOKEN_REFUSAL.test(canaryPut.error?.message ?? ""),
+      "the PUT canary died on its token: the attack would prove nothing",
+    ).toBe(false);
+    const canaryTus = await tusAttempt(path, seen.appToken!, C, false);
+    expect(
+      canaryTus.create === 201 && canaryTus.patch !== null && canaryTus.patch < 300,
+      "🔴 the app's own token overwrote a registered cover over TUS",
+    ).toBe(false);
+    expect(
+      TOKEN_REFUSAL.test(canaryTus.body),
+      "the TUS canary died on its token or metadata: the attack would prove nothing",
+    ).toBe(false);
+
+    // The attack: the overwrite-capable token minted while the reservation
+    // was open, over both channels.
+    const put = await store.uploadToSignedUrl(path, seen.upsertToken!, B, {
+      contentType: "image/png",
+    });
+    expect
+      .soft(put.error, "🔴 finding 1: the token from the open reservation overwrote the registered cover (PUT)")
+      .not.toBeNull();
+    if (put.error) {
+      expect
+        .soft(TOKEN_REFUSAL.test(put.error.message), "the PUT refusal was the token, not the guard")
+        .toBe(false);
+    }
+    const tus = await tusAttempt(path, seen.upsertToken!, C, true);
+    expect
+      .soft(
+        tus.create === 201 && tus.patch !== null && tus.patch < 300,
+        "🔴 finding 1: the token from the open reservation overwrote the registered cover (TUS)",
+      )
+      .toBe(false);
+    expect
+      .soft(TOKEN_REFUSAL.test(tus.body), "the TUS refusal was the token, not the guard")
+      .toBe(false);
+    test.info().annotations.push({
+      type: "overwrite refusals (status only)",
+      description: `canary put ${status(canaryPut.error)}, canary tus ${canaryTus.create}/${canaryTus.patch}, put ${status(put.error)}, tus ${tus.create}/${tus.patch}`,
+    });
+
+    // Nothing changed: the same object, and members still get A's bytes.
+    const after = await store.info(path);
+    expect(after.data?.id, "🔴 the registered object was replaced").toBe(before.data?.id);
+    expect(after.data?.version, "🔴 the registered object's version changed").toBe(
+      before.data?.version,
+    );
+    expect(await coverState(), "🔴 members lost the cover's bytes").toBe(HASH_A);
+
+    // Clean up through the editor. The save removes the file row first and
+    // the server then deletes the object: the guard must not block that.
+    await openEditor();
+    await m.getByRole("button", { name: "Remove Cover photo (optional)" }).click();
+    await m.getByRole("button", { name: "Move to draft" }).first().click();
+    await m.getByRole("dialog").getByRole("button", { name: "Move to draft" }).click();
+    await m.waitForURL(`**${BASE}?collection=artists&saved=draft`, { timeout: 60_000 });
+    await expect(robotRow().getByText("Draft")).toBeVisible(SLOW);
+    cleaned = true;
+    await expect
+      .poll(
+        async () =>
+          ((await store.list(`entries/${entryId}/cover`)).data ?? []).some((o) =>
+            path.endsWith(`/${o.name}`),
+          ),
+        { timeout: 30_000, message: "🔴 the guard blocked the app's own delete of a released cover" },
+      )
+      .toBe(false);
+    expect((await p.request.get(coverPath, { maxRedirects: 0 })).status()).toBe(404);
+  } finally {
+    if (!cleaned) {
+      // Best effort: never leave the robot published.
       await openList().catch(() => {});
       const off = m.getByRole("button", { name: `Unpublish · ${TITLE}` });
       if (await off.count().catch(() => 0)) {

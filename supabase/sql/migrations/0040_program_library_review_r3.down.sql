@@ -14,7 +14,8 @@
 -- served without the server's stamp. Only roll back to unwind a bad deploy,
 -- and only together with the app.
 --
--- Rollback order: revert the APP first, then run this, then 0039's down,
+-- Rollback order: revert the APP first, then 0041's down if 0041 is
+-- applied (this file refuses to run before it), then this, then 0039's down,
 -- 0038's down and 0037's down if those are being unwound too. Rehearse on
 -- TEST first (WORKFLOW.md §14).
 --
@@ -27,6 +28,17 @@
 -- Row 8 of 0040_verify_PROD_safe_readonly.sql names them.
 
 begin;
+
+-- 0041 builds on what this removes (its select policy reads attested_at, its
+-- delete policy calls the releasable check): unwind it first.
+do $pre$
+begin
+  if to_regprocedure('public._program_library_object_guard()') is not null
+     or to_regprocedure('public.program_library_object_readable(text,uuid,text)') is not null then
+    raise exception '0040 down: 0041 is still applied; run 0041_program_library_review_r4.down.sql first';
+  end if;
+end
+$pre$;
 
 -- =============================================================================
 -- 1. Storage policies (before the function the 0040 delete policy calls).

@@ -37,6 +37,11 @@ declare
   p_old_open text; p_new_open text; p_recent_staged text; p_old_staged text; p_orphan_old text; p_orphan_new text;
   v_state_sql text; v_checks text[]; chk text[];
   got text; st text; msg text; r text := ''; bad int := 0;
+  -- 0041 adds a guard that refuses any change to a registered object, so the
+  -- tamper checks in §7 expect the guard's refusal once it is there (and the
+  -- key then still serves the untouched object B). Before 0041 they expect
+  -- the tamper to land and the key to refuse it.
+  v_guard boolean := to_regprocedure('public._program_library_object_guard()') is not null;
 begin
   -- ---------------------------------------------------------------- setup --
   select a.user_id into v_admin from public.admins a join public.profiles p on p.id = a.user_id
@@ -308,14 +313,18 @@ begin
       format('select ''done'' from public.admin_set_program_library_published(%L, true)', v_live), 'ok:done'],
     array['service_role', '', 'key: member gets B',
       format('select count(*)::text from public.program_library_file_for_user(%L, %L, ''cover'')', v_member, v_live), 'ok:1'],
-    array['postgres', '', 'object B rewritten',
-      format('with x as (update storage.objects set version = ''probe-vb2'' where id = %L returning 1) select count(*)::text from x', o_b), 'ok:1'],
-    array['service_role', '', 'key: rewritten object refused',
-      format('select count(*)::text from public.program_library_file_for_user(%L, %L, ''cover'')', v_member, v_live), 'ok:0'],
-    array['postgres', '', 'object B removed',
-      format('with x as (delete from storage.objects where id = %L returning 1) select count(*)::text from x', o_b), 'ok:1'],
-    array['service_role', '', 'key: missing object refused',
-      format('select count(*)::text from public.program_library_file_for_user(%L, %L, ''cover'')', v_member, v_live), 'ok:0'],
+    array['postgres', '', case when v_guard then 'object B rewrite refused by the 0041 guard' else 'object B rewritten' end,
+      format('with x as (update storage.objects set version = ''probe-vb2'' where id = %L returning 1) select count(*)::text from x', o_b),
+      case when v_guard then '42501 program library: this file is in use' else 'ok:1' end],
+    array['service_role', '', case when v_guard then 'key: object B still served' else 'key: rewritten object refused' end,
+      format('select count(*)::text from public.program_library_file_for_user(%L, %L, ''cover'')', v_member, v_live),
+      case when v_guard then 'ok:1' else 'ok:0' end],
+    array['postgres', '', case when v_guard then 'object B removal refused by the 0041 guard' else 'object B removed' end,
+      format('with x as (delete from storage.objects where id = %L returning 1) select count(*)::text from x', o_b),
+      case when v_guard then '42501 program library: this file is in use' else 'ok:1' end],
+    array['service_role', '', case when v_guard then 'key: object B still served' else 'key: missing object refused' end,
+      format('select count(*)::text from public.program_library_file_for_user(%L, %L, ''cover'')', v_member, v_live),
+      case when v_guard then 'ok:1' else 'ok:0' end],
 
     -- 8. Housekeeping: day-old open reservations, staged uploads a day after
     --    their check, day-old orphans; nothing younger.
