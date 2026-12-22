@@ -99,7 +99,7 @@ Supabase issues **two** keys and they look similar enough to swap by accident. T
 
 Why the publishable key is safe to expose: every table is RLS default-deny, and the platform's data is read through hardened `SECURITY DEFINER` RPCs that check `is_approved` server-side. A stranger holding the publishable key gets exactly what an anonymous visitor gets: nothing gated.
 
-Why the secret key is not: it ignores all of that. Pasting `sb_secret_…` into a `NEXT_PUBLIC_` name would publish, to every visitor, a key that can read every partner's account, every application and every private template. That is why `SUPABASE_SECRET_KEY` is a reserved name with no reader in `src/` — and why adding one needs a plan first, per `CLAUDE.md`.
+Why the secret key is not: it ignores all of that. Pasting `sb_secret_…` into a `NEXT_PUBLIC_` name would publish, to every visitor, a key that can read every partner's account, every application and every private template. That is why `SUPABASE_SECRET_KEY` has exactly one reader in `src/`, `src/lib/program-library/privileged.ts` (D-PL1-c), and why any other reader needs a recorded decision and a plan first, per `CLAUDE.md`.
 
 **Also never in client code, ever:** the Supabase JWT secret, the database password, or a direct database connection string.
 

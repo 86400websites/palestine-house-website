@@ -250,7 +250,7 @@ test.describe("as the approved partner", () => {
        member's session must not be able to name, list or sign an object
        itself. This attacks the database and Storage directly with the
        approved robot's own session. (The published-entry half, a real file
-       the member may fetch but still cannot sign, is in J11.) */
+       the member may fetch but still cannot sign, is in J13.) */
     test.setTimeout(120_000);
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;

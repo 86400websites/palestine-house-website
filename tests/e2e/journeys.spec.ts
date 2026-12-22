@@ -1053,7 +1053,7 @@ test("AD-005 (J8): admin management adds and removes — and refuses self-remova
   }
 });
 
-test("PL-013/PL-014/PL-015 (J11): the Program Library publishes to members and comes off again — with a real resumable cover upload; a lost save and a refused upload change nothing members see; a member can never sign a file directly", async ({
+test("PL-013/PL-014/PL-015 (J11): the Program Library publishes to members and comes off again — with a real resumable cover upload; a lost save and a refused upload change nothing members see; a member's session can never read a file's path or list the bucket", async ({
   browser,
   baseURL,
 }) => {
@@ -1592,20 +1592,28 @@ test("PL-015 (J13): a published exhibition file reaches a member only as a 303 t
     const downloaded = await member.client.storage.from("program-library").download(objectPath);
     expect(downloaded.data, "🔴 a member downloaded a library object directly").toBeNull();
 
-    // Clean up: remove the file and move it back to draft, in one save.
+    // Unpublished WITH its file still attached (review round 2, finding 3's
+    // scenario): the draft alone shuts the route and the member's yes/no.
     await openList();
+    await m.getByRole("button", { name: `Unpublish · ${TITLE}` }).click();
+    await m.getByRole("dialog").getByRole("button", { name: "Unpublish" }).click();
+    await expect(robotRow().getByText("Draft")).toBeVisible(SLOW);
+    const after = await p.request.get(fileHref!, { maxRedirects: 0 });
+    expect(after.status(), "🔴 a draft exhibition's retained file still links").toBe(404);
+    const afterDraft = await member.client.rpc("program_library_file_allowed", {
+      p_entry_id: entryId,
+      p_role: "exhibition",
+    });
+    expect(afterDraft.data, "🔴 a draft's retained file is still allowed to a member").toBe(false);
+
+    // Clean up: remove the file from the draft.
     await m.getByRole("link", { name: `Edit ${TITLE}` }).click();
     await expect(m.getByRole("heading", { level: 1, name: "Edit exhibition" })).toBeVisible(SLOW);
     await m.getByRole("button", { name: "Remove Exhibition file" }).click();
-    await m.getByRole("button", { name: "Move to draft" }).first().click();
-    await m.getByRole("dialog").getByRole("button", { name: "Move to draft" }).click();
+    await m.locator(".pl-editor-actions").getByRole("button", { name: "Save draft" }).click();
     await m.waitForURL(`**${BASE}?collection=exhibitions&saved=draft`, { timeout: 60_000 });
     await expect(robotRow().getByText("Draft")).toBeVisible(SLOW);
     cleaned = true;
-
-    // A new link is refused at once.
-    const after = await p.request.get(fileHref!, { maxRedirects: 0 });
-    expect(after.status(), "🔴 a draft exhibition's file still links").toBe(404);
   } finally {
     if (!cleaned) {
       await openList().catch(() => {});
