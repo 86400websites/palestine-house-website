@@ -65,6 +65,11 @@ jobs:
       - name: Lint
         run: pnpm run lint
 
+      # EP1: event-planning unit tests (node:test via tsx — no network, no
+      # database, no AI provider; every external call is mocked).
+      - name: Unit tests
+        run: pnpm run test:unit
+
       - name: Build
         run: pnpm run build
 
