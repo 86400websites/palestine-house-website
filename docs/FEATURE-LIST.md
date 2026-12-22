@@ -139,9 +139,9 @@ Public writes: `/apply` (server action) · `/contact` (Route Handler `/api/resen
 | MN-002 | The one real submission on the live domain | 👤 Owner, by hand, per [`LAUNCH-CHECKLIST.md`](./LAUNCH-CHECKLIST.md) Phase 3. Never automated, never on Production by a robot |
 | MN-003 | The password-reset email link walk | 👤 Owner, once, with a real inbox they control: request a reset, click the link, set a new password, sign in. (The robot proves the safe-failure half in AC-013; the happy path needs a deliverable inbox, which the robots deliberately lack) |
 
-## I. Program Library (PL1) — **PROPOSED, awaiting the owner's approval**
+## I. Program Library (PL1) — **APPROVED by the owner, 2026-12-22** (PL-001 to PL-018)
 
-Added by the engine with the PL1 sprint (2026-12-21) under the owner's continuous-execution authorization, and **flagged for the owner's approval** like every new line. Tests: `tests/e2e/program-library.spec.ts` (read-only, both viewports) and J11 in `journeys.spec.ts` (the one write journey). The library may be empty on the target; nothing here asserts a hardcoded entry, and the suite seeds nothing but its own robot entry.
+Added by the engine with the PL1 sprint (2026-12-21) under the owner's continuous-execution authorization, and **approved by the owner on 2026-12-22** (in session: "feature list approved"), PL-001 to PL-018 as they stand at that date. Tests: `tests/e2e/program-library.spec.ts` (read-only, both viewports) and J11 in `journeys.spec.ts` (the one write journey). The library may be empty on the target; nothing here asserts a hardcoded entry, and the suite seeds nothing but its own robot entry.
 
 | ID | Feature | Proof of PASS |
 |---|---|---|
@@ -205,3 +205,4 @@ Approved lines are never silently edited. Every later addition or change: `[DATE
 - 2026-12-22 — **PL-014 to PL-016 (new) + PL-013** — PL1 review round 2 (Codex): a lost save and a refused upload must leave members' files alone (PL-014), a member's session may only ask yes or no about a file while the server signs (D-PL1-c, PL-015), and an admin must be approved (D-PL1-d, PL-016). J11 now injects the lost save and the refused upload; J12 and J13 are new. **Flagged for the owner's approval.**
 - 2026-12-22 — **PL-017 (new)** — PL1 review round 4 (Codex), finding 1: an upload token that can overwrite, minted while a reservation was open, outlived the reservation and could replace or remove the file after it was registered. Migration 0041 puts a guard on Storage's own table, and J14 tries the attack for real on hosted Storage. **Flagged for the owner's approval.**
 - 2026-12-22 — **PL-018 (new)** — PL1 review round 5 (Codex), finding 1: once a file was removed or replaced, its surviving bytes (a delete that failed) were readable and signable by an approved admin session again, a quarantined file's included. Migration 0043 shows an object nothing names only to Storage's delete operations, and J14 now checks it on hosted Storage. **Flagged for the owner's approval.**
+- 2026-12-22 — **§I, PL-001 to PL-018** — approved by the owner (in session: "feature list approved"). The lines flagged above for approval at PL1 (2026-12-21 to 2026-12-22) are approved as they stand.
