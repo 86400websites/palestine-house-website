@@ -14,7 +14,13 @@ import { PlLibraryHome } from "@/components/program-library/pl-library-home";
    (get_program_library_entries returns rows only to an approved account, and
    only published, visible entries). */
 
-export const metadata: Metadata = { title: LIBRARY_COPY.name };
+/* The tab title is gated too (review round 3, finding 4): the site default
+   until the account is approved. getMyProfile is cached per request. */
+export async function generateMetadata(): Promise<Metadata> {
+  const profile = await getMyProfile();
+  if (!profile?.is_approved) return {};
+  return { title: LIBRARY_COPY.name };
+}
 
 export default async function ProgramLibraryPage() {
   const profile = await getMyProfile();

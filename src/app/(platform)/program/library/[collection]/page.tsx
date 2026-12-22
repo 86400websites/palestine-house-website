@@ -19,7 +19,12 @@ import { PlCollectionView } from "@/components/program-library/pl-collection-vie
 
 type Params = { params: Promise<{ collection: string }> };
 
+/* The tab title is gated too (review round 3, finding 4): before approval it
+   is the site default for every slug, so the title cannot say whether the
+   library or a collection exists. getMyProfile is cached per request. */
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
+  const profile = await getMyProfile();
+  if (!profile?.is_approved) return {};
   const { collection } = await params;
   return {
     title: isCollection(collection) ? COLLECTION_META[collection].name : LIBRARY_COPY.name,

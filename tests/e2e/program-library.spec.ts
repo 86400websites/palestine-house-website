@@ -31,6 +31,7 @@ const LIBRARY_ROUTES = [
   "/program/library",
   ...COLLECTIONS.map(([slug]) => `/program/library/${slug}`),
 ];
+const UNKNOWN_COLLECTION = "/program/library/not-a-collection";
 
 /* Strings only a rendered library carries. The library's own lead line and each
    collection's empty state; a gated response must never send them. */
@@ -39,6 +40,28 @@ const LIBRARY_ONLY = [
   "New resources will appear here when published.",
   "View details",
 ];
+
+/* Review round 3, finding 4: before approval nothing may NAME the library
+   either. Not the tab title ("Program Library · …", "Films · …"), which is
+   sent before the page's own check, and not the loading fallback, which is
+   sent before it too. */
+const LIBRARY_TITLE = /(Program Library|Films|Exhibitions|Artists|Speakers|Others) · /;
+const LIBRARY_LOADING = ["Loading the library", "pl-page"];
+
+function expectNothingNamed(body: string, who: string) {
+  for (const marker of LIBRARY_ONLY) {
+    expect(body.includes(marker), `${who} carried "${marker}"`).toBe(false);
+  }
+  for (const marker of LIBRARY_LOADING) {
+    expect(body.includes(marker), `${who} carried "${marker}"`).toBe(false);
+  }
+  expect(LIBRARY_TITLE.test(body), `${who} carried a library title`).toBe(false);
+  expect(body.includes("/api/program-library/"), `${who} carried a file URL`).toBe(false);
+}
+
+function titleOf(html: string): string {
+  return /<title>([^<]*)<\/title>/.exec(html)?.[1] ?? "(no title)";
+}
 
 const NO_SUCH_ENTRY = "00000000-0000-4000-8000-000000000000";
 const FILE_ROUTES = [
@@ -72,7 +95,7 @@ test.describe("anonymous", () => {
     request,
   }) => {
     test.setTimeout(120_000);
-    for (const path of ["/program", "/program/guides", ...LIBRARY_ROUTES]) {
+    for (const path of ["/program", "/program/guides", ...LIBRARY_ROUTES, UNKNOWN_COLLECTION]) {
       for (const headers of [undefined, { RSC: "1" }] as const) {
         const { status, location, body } = await probe(request, path, headers);
         if (status >= 300 && status < 400) {
@@ -81,12 +104,7 @@ test.describe("anonymous", () => {
           expect(status, `${path} anonymous status`).toBe(200);
           expect(body, `${path} has no sign-in redirect`).toContain("/login?next=");
         }
-        for (const marker of LIBRARY_ONLY) {
-          expect(body.includes(marker), `anonymous ${path} carried "${marker}"`).toBe(false);
-        }
-        expect(body.includes("/api/program-library/"), `anonymous ${path} carried a file URL`).toBe(
-          false,
-        );
+        expectNothingNamed(body, `anonymous ${path}`);
       }
     }
   });
@@ -106,22 +124,23 @@ test.describe("as the pending partner", () => {
     request,
   }) => {
     test.setTimeout(150_000);
-    for (const path of ["/program", ...LIBRARY_ROUTES]) {
+    const titles = new Map<string, string>();
+    for (const path of ["/program", ...LIBRARY_ROUTES, UNKNOWN_COLLECTION]) {
       await page.goto(path);
       await expect(
         page.getByRole("heading", { name: PENDING_HEADING }),
         `no pending notice on ${path}`,
       ).toBeVisible({ timeout: 30_000 });
+      titles.set(path, await page.title());
       for (const headers of [undefined, { RSC: "1" }] as const) {
         const { body } = await probe(request, path, headers);
-        for (const marker of LIBRARY_ONLY) {
-          expect(body.includes(marker), `pending ${path} carried "${marker}"`).toBe(false);
-        }
-        expect(body.includes("/api/program-library/"), `pending ${path} carried a file URL`).toBe(
-          false,
-        );
+        expectNothingNamed(body, `pending ${path}`);
+        if (!headers) titles.set(`${path} (html)`, titleOf(body));
       }
     }
+    // One title for all of them: the tab cannot tell a collection that exists
+    // from one that does not, or the library from the rest of /program.
+    expect(new Set(titles.values()).size, JSON.stringify(Object.fromEntries(titles))).toBe(1);
     await expectFileRoutesShut(request, "pending");
   });
 });

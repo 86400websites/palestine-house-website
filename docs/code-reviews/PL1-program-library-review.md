@@ -354,3 +354,103 @@ The owner decided three questions the fixes raised, on 2026-12-21 (`PROJECT-STAT
 **Checks.** typecheck ✅ · lint ✅ · build ✅ (at `c584699`; `358b8a8` changes tests and docs only). On the Preview of `c584699`: `program-library.spec.ts` 28/28 (both viewports, PL-015 included); J11, J12 and J13 each passed. **Full Launch Gate on the same Preview: 190 tests, 190 passed at the first attempt, 0 retries** (19.3 min). TEST was left at its baseline: two robot drafts, no files, no objects, the admin roster unchanged. After that run, a fact-check of these docs against the code (four checkers, each finding challenged by a second agent) corrected several statements and found one test gap: J13 moved its entry to draft in the same save that removed its file, so its 404 did not show that a draft alone shuts the route. J13 now unpublishes with the file still attached and asserts the 404 and the member's "no" before removing the file; re-run on the same Preview (after re-signing the robots, whose stored sessions AC-010 ends): passed.
 
 **Residuals, recorded in `PROJECT-STATUS.md` §7:** CDN replay of an opened link (D-PL1-e, #28); a 60-second link cannot resume a stalled multi-GB download (#28); last-writer-wins edits and a possible duplicate draft on a lost create (#29); the key can still execute the internal helpers, and upload tokens minted before `0039` stay valid until they expire, though nothing uploaded under one can be registered without the server's seal (#27); no unit-test runner (#26); token renewal past 2 hours still unexercised end-to-end (#25).
+
+## Round 3 — Codex · 2026-12-22 · REQUEST CHANGES
+
+*Pasted by the owner; reproduced as returned, with its tables restored to Markdown.*
+
+**Confirmed range**
+
+`220eacd54a0b3136b0b6c08cac92ec20b84964bb..eefb6419a62082de1700626a85ef35ed884d9cdc`
+
+Both SHAs resolve. The supplied base is the merge-base. The range contains 22 commits and 79 changed files, with 14,838 insertions and 51 deletions.
+
+**Scope match**
+
+Confirmed. All 79 changed files fall within the expected paths. The subsequent commit 1713b29 changes only the review document and was excluded from the reviewed implementation.
+
+**Files and context inspected**
+- AGENTS.md first, the round-3 brief, previous review records and build-side responses.
+- The PL1 sprint record, library README and deployment instructions, relevant PROJECT-STATUS decisions and residual risks, ROADMAP, SECURITY-CHECKLIST, WORKFLOW and Supabase safety instructions.
+- Migrations 0037, 0038 and 0039, their rollback files and all six verification scripts. Existing approval, admin-management and toolkit Storage definitions were consulted where the diff depends on them.
+- All changed member and admin routes, both file handlers, library components and supporting modules, including upload staging, TUS renewal, validation, signing and the privileged server boundary.
+- CSP, ESLint restrictions, toolkit navigation, search destinations, reader back links, CMS revalidation and copy checker changes.
+- PL1 e2e specifications and journeys J11–J13 as supporting evidence.
+
+**Commands and evidence**
+
+| Check | Result |
+|---|---|
+| Git SHA resolution, merge-base, commit count and changed paths | Passed |
+| TypeScript with --noEmit --incremental false | Passed |
+| ESLint with --no-cache | Passed |
+| Copy checker with --without-delivery | 45 checks passed, partial coverage |
+| Secret-key source search | Only privileged.ts references the key under src |
+| Existing .next/static secret-prefix scan | No matches |
+| Rollback function comparison | All 14 restored function definitions matched their earlier definitions after normalising comments and whitespace |
+| Isolated execution of the pinned collection metadata and page functions | Confirmed Finding 4 |
+| Final tracked working-tree check | Clean |
+
+The local checks used the already-installed project binaries. No installation, migration, database write, repository edit, push or merge was performed.
+
+The recorded Preview run reports 190/190 passing at c584699, with the strengthened J13 subsequently passing independently. I verified that the later production-source differences through the reviewed head are comments only. The recorded TEST results and rollback rehearsal were inspected. I did not independently execute the deployment, database probes, production build or credential-dependent e2e suite.
+
+The existing CI audit failure remains outside this diff. The partial copy check confirms the 4 · 22 · 83 figures. Full owner-document fidelity was not independently established.
+
+**Previous findings — disposition**
+
+| Round | Finding | Disposition |
+|---|---|---|
+| 1 | CMS navigation retains the wrong CSP | Closed. The hub uses a full document navigation and the production CSP extension remains route-scoped. |
+| 1 | Browser-supplied upload path trusted | Closed. Finish and renewal resolve the reservation from the database. Cleanup uses database-returned paths. |
+| 1 | Long uploads cannot renew expired tokens | Closed in implementation. Renewal retains the reservation and resumes from Storage's offset. The documented two-hour live-test gap remains. |
+| 2 | Unapproved roster member retains admin access | Closed. The global and library-specific gates require approval. Finding 2 identifies a separate consequence of that change. |
+| 2 | Replacement becomes visible before final save | Original editor defect closed. Registration, removals, fields and publication now commit together. Finding 1 identifies a remaining direct-Storage integrity gap. |
+| 2 | Members can obtain raw paths and sign independently | Closed. The direct member policy and path-returning RPC are removed. The server checks the verified caller and signs the checked version for 60 seconds. D-PL1-e remains the accepted replay risk. |
+| 2 | Direct finish bypasses content verification | Partially closed. The final schema requires service-only attestation for new uploads. Finding 3 identifies an unchecked migration path. |
+| 2 | Production verification fails when objects are absent | Closed by inspection. The affected checks now use catalog guards and deferred queries. Independent execution across every schema state remains unverified. |
+
+The four library tables retain default-deny RLS. The privileged module is server-only, derives its actor from the verified session and checks authorization before using the secret. The file handlers retain uniform private 404 responses, restricted inline delivery and private cover handling. The toolkit move and dormant-table isolation remain intact.
+
+### Finding 1 — An approved admin session can destroy a registered live file outside the save transaction
+
+- **Severity** — High · **Merge call** — Blocking · **Confidence** — High
+- **Location** — supabase/sql/migrations/0039_program_library_review_r2.up.sql:191–218, 274–283, 633–644 · /admin/content/program-library and member file routes.
+- **Issue** — The Storage SELECT and DELETE policies authorize an approved admin across the entire library bucket. DELETE does not exclude objects referenced by registered file rows. UPDATE also has an unrestricted existing-row predicate, although its destination must satisfy the reservation check. The carefully staged server-action flow therefore does not enforce the replacement contract at the Storage boundary.
+- **Why it matters** — A registered file can disappear while its entry remains published. The version check correctly refuses to serve a missing object, but that leaves members with a broken download and no working original. The migration explicitly requires an unversioned bucket. This follows from the applicable Supabase Storage removal operation and PostgreSQL row-security policy semantics.
+- **Failure scenario** — An approved admin session removes an existing published object directly through Storage before its replacement is registered. The replacement subsequently fails. The entry and file row survive, but the original download no longer works.
+- **Suggested fix** — Restrict Storage deletion to objects that are no longer registered and have been released from their reservation. Restrict the existing-row side of UPDATE to eligible open reservations as well. Preserve cleanup of superseded objects after commit. Add TEST probes proving an approved admin cannot delete or move a registered object directly, while authorised cleanup still succeeds.
+
+### Finding 2 — The global approval change invalidates the existing last-admin lockout protection
+
+- **Severity** — High · **Merge call** — Blocking · **Confidence** — High. The ordinary approvals UI restricts its decision controls to pending applications, but the database RPC does not impose that restriction.
+- **Location** — supabase/sql/migrations/0039_program_library_review_r2.up.sql:72–84 · /admin/approvals, /admin/content/admins and every admin route. Interacting definitions are 0010_admin_set_status_profile_guard.up.sql:30–51 and 0024_admin_management_rpcs.up.sql:94–114.
+- **Issue** — 0039 changes an effective admin into a roster member with an approved profile. The existing last-admin guard continues counting every roster row. The existing application-status RPC also permits changing an approved administrator's profile to declined without preserving an effective administrator.
+- **Why it matters** — The database's existing guarantee against administrative lockout no longer holds under D-PL1-d. The pre-deployment roster check establishes an initial condition only.
+- **Failure scenario** — The last approved administrator has an application record. A direct authorised application-status call declines that application. The roster remains populated, but no account can pass is_admin() to restore access. A concurrent removal involving two approved administrators and an additional unapproved roster member creates another lockout case.
+- **Suggested fix** — Extend the migration to protect the last approved roster member across both membership removal and approval changes. Serialize those operations under a common locking strategy and recheck authorization after acquiring the lock. Include rollback definitions and TEST cases for self-decline, mixed rosters and concurrent membership changes.
+
+### Finding 3 — Migration 0039 treats previously registered, unchecked objects as verified
+
+- **Severity** — High · **Merge call** — Fix before merge · **Confidence** — High for the migration behaviour. Exposure depends on files existing during the transition.
+- **Location** — supabase/sql/migrations/0039_program_library_review_r2.up.sql:152–166, 274–283 · interacting with 0037_program_library.up.sql:1005–1068 and the 0039 production verification at lines 155–175.
+- **Issue** — The migration backfills registered file identities from whatever object currently occupies each stored name. It does not establish that the server inspected those bytes. The earlier migration permits direct registration after checking object size. The new backfill consequently converts an earlier registration into a trusted, version-bound file without passing through the new attestation process.
+- **Why it matters** — The production verification can report zero mismatches for such a file because its recorded identity matches the current object. That proves identity consistency without establishing content verification.
+- **Failure scenario** — A file is registered through the earlier RPC between the separately committed migration steps, or during a rollback followed by reapplication. 0039 records its current identity. The service-only resolver can subsequently return it for signing despite the absence of a server content check. The recorded empty initial file set reduces the immediate likelihood, but the migration does not enforce that assumption.
+- **Suggested fix** — Fail closed when legacy registered files exist, or quarantine them until their bytes have been independently verified and their identities recorded. For the planned empty rollout, an explicit zero-legacy-files precondition is sufficient. Add a migration-state test containing a previously registered unchecked file.
+
+### Finding 4 — Denied member responses disclose library structure through metadata and loading UI
+
+- **Severity** — Medium · **Merge call** — Blocking under the brief's route-isolation requirement · **Confidence** — High for the unconditional metadata disclosure. The loading fallback's presence in an individual streamed response depends on rendering timing.
+- **Location** — src/app/(platform)/program/library/[collection]/page.tsx:22–31, src/app/(platform)/program/library/page.tsx:17–21, src/app/(platform)/program/library/loading.tsx:5–11 · /program/library and its collection routes.
+- **Issue** — The collection metadata function resolves collection membership and returns its specific title before checking approval. The library home also declares an unconditional library title, and its loading fallback contains library-specific text. The page body correctly returns the pending notice, but that check does not govern the separate metadata and loading paths.
+- **Why it matters** — The brief explicitly requires denied responses to contain no library strings. The collection page additionally states that pending callers should not learn which collections exist. This is structural disclosure. I found no associated disclosure of entry bodies or private files.
+- **Failure scenario** — A pending account requests valid and invalid collection URLs. The pending notice is the same, while the returned titles distinguish the collections. An isolated execution of the pinned code produced six distinct titles across the five valid slugs and one invalid slug, with zero profile checks during metadata generation. The page functions subsequently performed all six profile checks. The existing LIBRARY_ONLY assertions at tests/e2e/program-library.spec.ts:35–41 omit these titles and the loading message.
+- **Suggested fix** — Apply the cached profile check inside metadata generation before resolving collection-specific titles. Use neutral metadata and a neutral loading fallback for denied or unresolved sessions. Extend denied-response tests to cover titles and loading text in HTML and RSC responses.
+
+> **Verdict: REQUEST CHANGES** — The staged editor and server-controlled signing fixes are substantial, but live-file protection, administrative lockout prevention, migration attestation and denied-response isolation still require correction.
+> Reviewed range: `220eacd54a0b3136b0b6c08cac92ec20b84964bb..eefb6419a62082de1700626a85ef35ed884d9cdc` · Reviewed by Codex on 2026-12-22.
+
+### Build-side triage of round 3
+
+All four findings were checked against the code and hold. ① The `0039` admin DELETE policy covers the whole bucket, and UPDATE's existing-row side is unrestricted; every app cleanup path removes the database row first, so restricting both to objects no row references breaks nothing. ② `admin_remove_admin` (`0024`) still counts roster rows, and `admin_set_application_status` (`0010`, the only app path that writes `is_approved`) can decline the last approved admin. ③ `0039`'s backfill stamps any 0037-era file row with its current object's identity, and nothing on a file row records that the server checked its bytes. ④ The collection page's `generateMetadata` and the home's static `metadata` name the library before any approval check, and `loading.tsx` says "Loading the library…". Fixes follow in a new migration, `0040` (`0037`–`0039` are applied on TEST and are not edited), and in the two pages.
