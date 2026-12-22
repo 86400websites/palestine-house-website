@@ -72,10 +72,12 @@ stay backwards-compatible where it can (expand → migrate → contract) — so 
 usually enough on its own.
 
 Migrations live in `supabase/sql/migrations/` as `NNNN_name.up.sql` + `NNNN_name.down.sql`.
-**Production is on `0034`** (applied by the owner 2026-08-20; recorded in
+**Production is on `0043`** (applied by the owner 2026-12-22; recorded in
 [`PROJECT-STATUS.md`](./PROJECT-STATUS.md) §1). Production does not report its migration list — PP8
 established that `list_migrations` returns `[]` there, because migrations are applied by hand — so
-"which migration is production on" is answered by the shape it leaves, or by §1.
+"which migration is production on" is answered by the shape it leaves, or by §1. The Program Library's
+migrations (`0037`–`0043`) come out in their own order, after the app is reverted:
+[`program-library/DEPLOYMENT.md`](./program-library/DEPLOYMENT.md), under Rollback.
 
 ---
 
