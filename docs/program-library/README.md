@@ -36,6 +36,7 @@ Every entry may also carry a cover photo (contacts without one show a monogram),
 2. Fill the left panel (details; **More details** shows the optional fields) and the right panel (contact details or access & files). Only a name or title is needed to **Save draft**.
 3. **Publish** checks the entry is complete and says what is missing, on the field itself. A published entry is visible to every approved member at once; **Unpublish** (or **Move to draft** in the editor) takes it away at once and stops new downloads. Nothing changes for members until **Save** commits: a new file uploads first and waits, staged, and goes live with the save (or not at all, if the save fails).
 4. Large files upload straight from the browser with a progress bar, and resume if the connection drops. Leaving the editor with unsaved changes asks first.
+5. **Keep your own copy of every file you upload.** Supabase's daily backups cover the database, not uploaded files, so a film, PDF or photo that is replaced, removed or lost can only come back from your copy.
 
 Nothing a member does is saved: no favourites, ratings, bookings or submissions (out of scope by design).
 

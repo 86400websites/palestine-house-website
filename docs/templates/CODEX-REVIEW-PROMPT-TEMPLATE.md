@@ -121,10 +121,11 @@ one worse; do not report the deferral itself as a discovery.
   Production, are sprint **SYS1.5** (D-SYS-9); the gap is `PROJECT-STATUS.md` §7 #1. Public writes
   must still zod-validate and fail closed on their own terms.
 - **CSP shape today:** `next.config.ts` ships `connect-src 'self'`, with the YouTube embed origin the
-  only allow-list extension. The Sentry ingest origin is added in **SYS3** (D-SYS-10). A CSP widened
+  only site-wide allow-list extension. On `/admin/content/program-library/*` only, `connect-src` also
+  allows the project's own Supabase origin (PL1, direct uploads). The Sentry ingest origin is added in **SYS3** (D-SYS-10). A CSP widened
   by this diff for any other reason is a finding.
-- **Migrations `0027`–`0034` are applied to production and immutable.** Production is on `0034`. Any
-  schema fix is a new migration `0035`+, never an edit to an applied file.
+- **Migrations `0027`–`0034` and `0037`–`0043` are applied to production and immutable.** Production is
+  on `0043`. Any schema fix is a new migration `0044`+, never an edit to an applied file.
 - **`docs/page-copy/` and `docs/source-assets/` are gitignored** (the owner's copy is canon off-repo), so
   an approved-copy change will not appear in the diff. Do not flag it as missing.
 - [Add or remove rows so this block is true on the day you send it.]

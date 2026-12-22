@@ -149,7 +149,7 @@ Walk the four roles — **anonymous · pending partner · approved partner · HQ
 ### Database changes (only if the diff carries SQL)
 
 - [ ] Up-SQL, matching `.down.sql` and RLS policies are all in the PR, applied and tested on the **non-production** Supabase project first — the protocol is [`WORKFLOW.md`](./WORKFLOW.md) §14, and it is applied by hand in the Supabase SQL Editor.
-- [ ] Preview was tested against the non-production project, not production. Production is on migration **`0034`** ([`PROJECT-STATUS.md`](./PROJECT-STATUS.md) §1) and is **read-only from here** — never write to it through any channel, including the MCP ([`SUPABASE-MCP-SAFETY.md`](./SUPABASE-MCP-SAFETY.md)).
+- [ ] Preview was tested against the non-production project, not production. Production is on migration **`0043`** ([`PROJECT-STATUS.md`](./PROJECT-STATUS.md) §1) and is **read-only from here** — never write to it through any channel, including the MCP ([`SUPABASE-MCP-SAFETY.md`](./SUPABASE-MCP-SAFETY.md)).
 - [ ] A Vercel rollback restores code, not the database — confirm the change is backwards-compatible or that the `.down.sql` is rehearsed ([`WORKFLOW.md`](./WORKFLOW.md) §13, [`ROLLBACK.md`](./ROLLBACK.md), for undoing the `0030` content cutover specifically, [`ROLLBACK-RUNBOOK.md`](./ROLLBACK-RUNBOOK.md), and for the CR1 content release, the Rollback section of [`CR1-RELEASE-RUNBOOK.md`](./CR1-RELEASE-RUNBOOK.md)).
 
 ### Primary conversion flow

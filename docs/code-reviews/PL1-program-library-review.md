@@ -807,3 +807,5 @@ The runbook audit found two gaps for an owner pasting by hand, both fixed in `DE
 - the commit that adds this record, updates the trackers and clarifies `DEPLOYMENT.md`'s steps 4, 5 and 7.
 
 No code, migration, verification SQL or test changed, so the approval stands at the new head. What remains is the owner's: the production steps in [`DEPLOYMENT.md`](../program-library/DEPLOYMENT.md) (row 15 of the `0039` verification, `0037`–`0043` in one sitting, the read-only verifications, then the merge and the live smoke with row 4 of the `0043` verification).
+
+**At the merge (2026-12-22).** Two more record commits followed: `99523de` (the production apply and its verification) and `6737537` (the owner's approval of FEATURE-LIST §I). Then `e79a059` merged `main` into the branch to bring in PR #119: `pnpm-lock.yaml` only (`cross-spawn` 7.0.6 to 7.1.2, reached through `eslint` and never shipped). PR #118's own diff against `main` was byte-identical before and after that merge, so nothing the reviewer approved moved. The owner merged PR #118 as `03852a3`, whose tree equals `e79a059`'s.
