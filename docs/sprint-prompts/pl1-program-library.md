@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Date** | Opened and built 2026-12-21; review rounds 2 to 5 fixed 2026-12-22. **Ready for Review**, not merged: the owner has review round 6 run at the pinned head (rounds 1 to 5 asked for changes; all sixteen findings are fixed), applies `0037` to `0043` on production in one sitting, and merges |
+| **Date** | Opened and built 2026-12-21; review rounds 2 to 5 fixed 2026-12-22; **APPROVED by Codex review round 6** (2026-12-22, no findings). Not merged: the owner applies `0037` to `0043` on production in one sitting, and merges |
 | **Branch / PR** | `claude/pl1-program-library` / [#118](https://github.com/86400websites/palestine-house-website/pull/118) |
 | **Goal** | Turn `/program` into a two-card landing and give approved members a curated, private Program Library of films, exhibitions and contacts that admins publish. |
 
@@ -1747,7 +1747,7 @@ Begin now.
 
 ## Follow-ups
 
-- **Owner, before merge:** have review round 6 run at the pinned head ([`code-reviews/PL1-program-library-review.md`](../code-reviews/PL1-program-library-review.md)); approve FEATURE-LIST §I (PL-018 new at round 5); check the production Storage upload limit, read row 15 of the 0039 verification (must be 0), apply `0037` to `0043` in one sitting, run the read-only verifications, and after the live smoke read row 4 of the `0043` verification (must be 0) ([`program-library/DEPLOYMENT.md`](../program-library/DEPLOYMENT.md)); merge.
+- **Owner, before merge:** (review round 6 APPROVED, [`code-reviews/PL1-program-library-review.md`](../code-reviews/PL1-program-library-review.md)) approve FEATURE-LIST §I (PL-018 new at round 5); check the production Storage upload limit, read row 15 of the 0039 verification (must be 0), apply `0037` to `0043` in one sitting, run the read-only verifications, and after the live smoke read row 4 of the `0043` verification (must be 0) ([`program-library/DEPLOYMENT.md`](../program-library/DEPLOYMENT.md)); merge.
 - **Possible later (PROJECT-STATUS §7 #32):** sign the upload check with the server's key so admin sessions never sign library objects; run the orphan sweep on a schedule.
 - **Separate small PR:** the `cross-spawn` audit failure (§7 #24).
 - **Covered by inspection only:** the race between an overwrite and the save, which the stamp's `FOR SHARE` lock closes (one database session cannot race it; J14 attacks after the save commits).

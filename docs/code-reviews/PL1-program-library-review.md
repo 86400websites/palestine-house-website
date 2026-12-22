@@ -720,3 +720,90 @@ The finding holds. `program_library_object_readable()`'s first branch (`not exis
   - `0043` PROD-safe verification: rows 1–4 `true` on TEST; read-only on production, rows 2–3 `true`, row 1 `false` and row 4 `n/a` (not yet applied, as expected).
   - TEST left with `0043` applied. Production untouched (`0034`).
 - **Round 6 pinned:** `220eacd54a0b3136b0b6c08cac92ec20b84964bb..e10c2b4582632a60bf85386faf6a13395025ba13`.
+
+## Round 6 — Codex · 2026-12-22 · APPROVE
+
+### Confirmed range
+
+`220eacd54a0b3136b0b6c08cac92ec20b84964bb..e10c2b4582632a60bf85386faf6a13395025ba13`
+
+Both SHAs resolve. The supplied base is the merge-base. The range contains 34 commits and 95 changed files, with 18,332 insertions and 51 deletions.
+
+### Scope match
+
+Confirmed before reviewing the implementation. All 95 changed files match the brief's expected paths. The subsequent HEAD `b22df2e` changes only the review document and was excluded from the implementation review.
+
+### Files and context inspected
+
+- `AGENTS.md` first, the round-6 brief, previous review records and build-side responses.
+- The PL1 sprint record, library README and deployment instructions, relevant PROJECT-STATUS decisions and residual risks, ROADMAP, SECURITY-CHECKLIST, WORKFLOW and Supabase safety instructions.
+- Migrations `0037`–`0043`, their rollback files and all fourteen verification scripts. Existing approval, admin-management and toolkit Storage definitions were consulted where the diff depends on them.
+- All changed member and admin routes, both file handlers, library components and supporting modules, upload staging and renewal, validation, signing, privileged server access, CSP, lint restrictions, toolkit navigation, copy checks and relevant Preview tests.
+- Supabase Storage v1.112.28 source, including operation assignment, transaction scope, object authorization and deletion.
+
+### Commands and evidence
+
+- `git rev-parse --verify`, `git merge-base`, `git rev-list --count`, `git diff --name-status`, `git diff --shortstat`, pinned `git show` and targeted `git grep` checks.
+- TypeScript with `--noEmit --incremental false` passed. ESLint with `--no-cache` passed. The partial public-copy checker passed 45/45. Owner-delivery fidelity was not independently verified.
+- `SUPABASE_SECRET_KEY` has one source reader, `privileged.ts`, and the privileged module has only its two permitted importers. The existing static build contained no secret-key prefix matches.
+- Compared the restored function and policy definitions in the `0039`–`0043` downs with their predecessors. All 30 matched. Checked rollback ordering and preconditions.
+- Reviewed the recorded TEST results for `0043` (320/320), `0040` (45/45) and `0041` (38/38), including the operation-aware delete probes. The `0040` and `0041` downs remain unrehearsed. `0043`'s restoration was rehearsed before its additional precondition, which was subsequently checked separately.
+- Reviewed the recorded Preview results at `7981b3a`. The initial run had 174 first-attempt passes, two retry passes and one unrelated viewport failure. The affected file subsequently passed 17/17 and journeys passed 14/14 separately. At `6f873a3`, setup passed 3/3 and J14 passed 1/1.
+- The production build evidence predates this head. Application behaviour is unchanged since `94052a6`. The recorded critical dependency-audit failure remains outside this diff, which changes neither dependency manifest nor lockfile.
+- No installation, build, hosted test, database operation, migration or repository modification was performed during this review.
+
+### Previous findings and full-range recheck
+
+- **Round 1 — all three closed.** The CMS entry uses full-document navigation into the scoped upload CSP. Upload completion and renewal resolve the reservation server-side. TUS renewal preserves the reserved destination and resumable offset. The documented long-duration live-test limitation remains.
+- **Round 2 — all five closed.** Approval and roster membership are required for admin access. Publication, replacement and removals commit atomically. Members have no direct library Storage policy. Server signing rechecks the authenticated caller, publication and exact object version. Seal and acceptance remain service-only. Production verification handles absent and intermediate schema states.
+- **Round 3 — all four closed.** Registered and reserved objects retain their mutation protections. Cleanup releases references first. Admin removal and decline share the roster lock and recheck authorization. Attestation derives from the accepted upload. Denied library requests expose no collection-specific metadata, loading text or gated content through HTML or RSC.
+- **Round 4 — all three closed.** The Storage guard protects registered object identity and bytes across privileged and ordinary writes. The attestation trigger locks the object during registration. Registered reads require the stamp and exact identity. The final policy shape satisfies the production verification predicates, including the documented `0037` row 5 exception.
+- **Round 5 — closed.** `supabase/sql/migrations/0043_program_library_released_reads.up.sql:62–98` requires approved-admin authorization and distinguishes registered, reserved and released objects correctly.
+  - Released objects receive SELECT authorization only during `object.delete_many` and `object.delete`. Download, signing, information, listing, copying, moving and other operation names fail that condition. Members and pending accounts fail the admin condition even during deletion.
+  - Storage assigns the operation from its route definitions and writes it into the transaction scope. The caller cannot select that setting through the reviewed request paths.
+  - Both deletion paths retain caller authorization. The separate bulk deletion implementation can return metadata for successfully deleted rows. The application consumes only the count at `src/lib/program-library/admin-actions.ts:104–112`. This does not grant an independent information read or access to surviving bytes.
+  - Registered objects require exact attestation. Open reservations remain usable, and sealed reservations require their recorded identity. Upload checking, cancellation, stale claims and post-save cleanup remain compatible.
+  - J14's PL-018 covers the released-object regression through hosted Storage. The broader operation matrix is SQL role simulation.
+
+Other full-range checks passed. Page-level approval gates, admin actions, default-deny tables, hardened RPCs, private-bucket isolation, uniform file refusals, attachment and PDF handling, cover response protections, input validation, server-only secrets, scoped CSP, toolkit links, search, revalidation and the 4 · 22 · 83 proof numbers remain intact.
+
+### Residual risks and deployment
+
+The named residuals are acceptable within the recorded owner decisions.
+
+- Previously issued links retain their existing authority. Admin-issued links can have longer lifetimes than the application's 60 seconds. Smart CDN caching can extend replay of previously authorized responses beyond token expiry. Immediate revocation is not guaranteed.
+- D-PL1-c remains a narrowly constrained server-key exception with caller-derived authorization and restricted imports.
+- PROJECT-STATUS §7 #32 appropriately retains the cleanup risk. The sweep processes up to 100 eligible orphans when an admin begins an upload. Without another upload, leftovers can persist indefinitely. The 24-hour threshold establishes eligibility, with no guaranteed deletion deadline.
+
+Production remains on `0034`. Retain the documented deployment gates, including `0039` row 15 before application, migrations `0037`–`0043` in order, all production-safe verification checks, and the post-smoke cover replacement or removal followed by `0043` row 4 reading zero after one minute. Production Storage deletion behaviour remains to be confirmed by that smoke check.
+
+### Findings
+
+No findings. No serious correctness, authorization, Storage, data-safety, secret-boundary or build regression was identified in the reviewed diff.
+
+> **Verdict: APPROVE** — All five rounds' findings are closed, with the documented residual risks acceptable and production verification gates retained.
+> Reviewed range: `220eacd54a0b3136b0b6c08cac92ec20b84964bb..e10c2b4582632a60bf85386faf6a13395025ba13` · Reviewed by Codex on 2026-12-22.
+
+### Build-side note on round 6
+
+The D-SYS-1 gate is met: an independent APPROVE over the pinned range, with no Blocking finding open.
+
+**Production pre-flight (build side, read-only, after the approval).** Fourteen agents checked whether `0037`–`0043` will apply on production: seven checkers, one per migration plus the runbook, each followed by a verifier who tried to refute it. They used catalog reads only, on production and TEST, and wrote nothing. Every migration was verified **will apply**, with no blocker:
+- every object the migrations depend on exists on production with the expected signature, and nothing they create already exists;
+- `admin_remove_admin` and `admin_set_application_status` match what `0040` restates;
+- `postgres` may create policies and triggers on `storage.objects` through `supautils`, set identically on both projects;
+- `storage.objects` and `storage.buckets` have the same columns on both projects;
+- Storage's operation helpers have identical source on both projects;
+- nothing depends on the Darb `0035`/`0036`;
+- all three admins on the roster are approved;
+- every PROD-safe verification ran on production in its "not yet applied" state without error.
+
+The runbook audit found two gaps for an owner pasting by hand, both fixed in `DEPLOYMENT.md`:
+- `0037`'s verification is eleven separate queries, and the SQL Editor shows only the last result, so its checks are now run one at a time;
+- step 4 said nothing about a failed paste. It now says to stop, not merge, run `rollback;` if the transaction is aborted, report the error, and re-paste safely once the cause is fixed. It also says to check each paste's success before the next, and to expect the destructive-operation confirmation.
+
+**What changed after the reviewed head.** The later commits change only records and the owner's instructions:
+- `b22df2e`, the build side's round-5 response;
+- the commit that adds this record, updates the trackers and clarifies `DEPLOYMENT.md`'s steps 4, 5 and 7.
+
+No code, migration, verification SQL or test changed, so the approval stands at the new head. What remains is the owner's: the production steps in [`DEPLOYMENT.md`](../program-library/DEPLOYMENT.md) (row 15 of the `0039` verification, `0037`–`0043` in one sitting, the read-only verifications, then the merge and the live smoke with row 4 of the `0043` verification).
