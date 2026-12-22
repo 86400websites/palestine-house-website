@@ -15,7 +15,8 @@
 --
 -- Rollback order: revert the APP first (the 0039 app calls the 6-argument
 -- save, the attestation and the service-only file read, and fails closed
--- without them), then run this, then 0038's down and 0037's down if those
+-- without them), then 0040's down if 0040 is applied (this file refuses to
+-- run while it is: 0040's stamp trigger reads columns dropped here), then run this, then 0038's down and 0037's down if those
 -- are being unwound too. Rehearse on TEST first (WORKFLOW.md §14).
 --
 -- Data: file rows keep working (they lose only their object identity
@@ -23,6 +24,16 @@
 -- which the 24-hour stale claim releases.
 
 begin;
+
+-- 0040 builds on this migration: its down must run first (review round 3).
+do $pre$
+begin
+  if to_regprocedure('public._program_library_file_attest()') is not null
+     or to_regprocedure('public.program_library_object_releasable(text)') is not null then
+    raise exception '0039 down: 0040 is still applied; run 0040_program_library_review_r3.down.sql first';
+  end if;
+end
+$pre$;
 
 -- =============================================================================
 -- 1. What 0039 added that nothing restored below needs.

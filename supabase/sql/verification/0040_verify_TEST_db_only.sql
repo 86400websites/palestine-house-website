@@ -17,6 +17,15 @@
 -- SQL owner; storage.allow_delete_query is set for the block so delete RLS
 -- can be probed past Storage's own guard.
 --
+-- Checks labelled "(regression)" also pass under 0039 (0039's update
+-- check already required an open reservation; is_admin() already required
+-- approval and 0024 refused self-removal): they guard against a regression,
+-- they do not prove 0040. What 0040 changes in admin_remove_admin is the
+-- caller re-check after the lock, which one session cannot race; it is
+-- covered by inspection. Its approved-count guard cannot be reached by a
+-- caller who passed that re-check (another approved admin then exists): it
+-- is defence in depth.
+--
 -- Expected message: "PROBE 0040 bad=0 (aborted, nothing written): | ... ok"
 -- with every check marked ok. Any BAD(...) shows what came back instead.
 
@@ -129,9 +138,9 @@ begin
       format('with x as (delete from storage.objects where bucket_id = ''program-library'' and name = %L returning 1) select count(*)::text from x', p_o), 'ok:0'],
     array['authenticated', v_admin::text, 'admin updates the registered cover object',
       format('with x as (update storage.objects set metadata = metadata where bucket_id = ''program-library'' and name = %L returning 1) select count(*)::text from x', p_r), 'ok:0'],
-    array['authenticated', v_admin::text, 'admin moves a reserved object onto the registered path',
+    array['authenticated', v_admin::text, 'admin moves a reserved object onto the registered path (regression)',
       format('with x as (update storage.objects set name = %L where bucket_id = ''program-library'' and name = %L returning 1) select count(*)::text from x', p_r, p_o), '42501'],
-    array['authenticated', v_admin::text, 'admin moves a reserved object elsewhere',
+    array['authenticated', v_admin::text, 'admin moves a reserved object elsewhere (regression)',
       format('with x as (update storage.objects set name = %L where bucket_id = ''program-library'' and name = %L returning 1) select count(*)::text from x', 'entries/' || v_e || '/cover/' || gen_random_uuid() || '.png', p_o), '42501'],
     array['authenticated', v_admin::text, 'admin updates a reserved object in place (the upload itself)',
       format('with x as (update storage.objects set metadata = metadata where bucket_id = ''program-library'' and name = %L returning 1) select count(*)::text from x', p_o), 'ok:1'],
@@ -157,9 +166,9 @@ begin
       format('with d as (delete from public.admins where user_id <> %L returning 1), i as (insert into public.admins (user_id) values (%L) returning 1) select (select count(*) from d) >= 0 and (select count(*) from i) = 1', v_admin, v_pending), 'ok:true'],
     array['authenticated', v_admin::text, 'A declines own application (last approved admin)',
       format('select public.admin_set_application_status(%L, ''declined'')::text', app_a), '22023 cannot decline the last admin'],
-    array['authenticated', v_admin::text, 'A removes A',
+    array['authenticated', v_admin::text, 'A removes A (regression)',
       format('select public.admin_remove_admin(%L)::text', v_admin), '22023 cannot remove yourself'],
-    array['authenticated', v_pending::text, 'C (unapproved, on the roster) removes A',
+    array['authenticated', v_pending::text, 'C (unapproved, on the roster) removes A (regression)',
       format('select public.admin_remove_admin(%L)::text', v_admin), '42501'],
     array['authenticated', v_admin::text, 'A declines C (unapproved roster account): allowed',
       format('select public.admin_set_application_status(%L, ''declined'')::text', app_c), 'ok:false'],
@@ -171,15 +180,15 @@ begin
       format('select public.admin_set_application_status(%L, ''declined'')::text', app_a), 'ok:false'],
     array['authenticated', v_admin::text, 'declined A is no longer an admin',
       'select public.is_admin()::text', 'ok:false'],
-    array['authenticated', v_admin::text, 'declined A removes B',
+    array['authenticated', v_admin::text, 'declined A removes B (regression)',
       format('select public.admin_remove_admin(%L)::text', v_member), '42501'],
     array['authenticated', v_member::text, 'B declines own application (now the last)',
       format('select public.admin_set_application_status(%L, ''declined'')::text', app_b), '22023 cannot decline the last admin'],
     array['authenticated', v_member::text, 'B approves A again',
       format('select public.admin_set_application_status(%L, ''approved'')::text', app_a), 'ok:true'],
-    array['authenticated', v_admin::text, 'A removes B (A remains): allowed',
+    array['authenticated', v_admin::text, 'A removes B (A remains): allowed (regression)',
       format('select public.admin_remove_admin(%L)::text', v_member), 'ok:true'],
-    array['authenticated', v_member::text, 'removed B removes A',
+    array['authenticated', v_member::text, 'removed B removes A (regression)',
       format('select public.admin_remove_admin(%L)::text', v_admin), '42501'],
     array['postgres', '', 'approved accounts on the roster',
       'select count(*)::text from public.admins a join public.profiles p on p.id = a.user_id where p.is_approved', 'ok:1'],

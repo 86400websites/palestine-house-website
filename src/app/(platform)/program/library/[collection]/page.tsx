@@ -14,8 +14,11 @@ import { PlCollectionView } from "@/components/program-library/pl-collection-vie
 /* /program/library/{films|exhibitions|artists|speakers|others} (PL1-E…I).
 
    Gate first, exactly as the library home: approval is checked before the
-   collection is even looked at, so a pending account learns nothing — not
-   even which collection names exist. Then an unknown collection is a 404. */
+   collection is even looked at, so a pending account's response (HTML, RSC,
+   title) renders nothing of the library and is the same for every slug.
+   Then an unknown collection is a 404. The static UI labels compiled into
+   the route's client JS under /_next/static are public assets, as in any
+   Next.js app; no entry, category or file ever is (review round 3). */
 
 type Params = { params: Promise<{ collection: string }> };
 

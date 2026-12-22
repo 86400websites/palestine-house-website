@@ -14,8 +14,12 @@
 --
 -- Rows 8 and 9 are the data audit. Run them before AND after the deploy:
 --   8  file rows without the server's stamp. Each is QUARANTINED (never
---      served) until it is re-uploaded through the editor. Expected 0 on a
---      first deploy, where the library starts empty;
+--      served, to admins either) until it is re-uploaded through the
+--      editor; the detail names them as entry:role, up to 20. Expected 0 on
+--      a first deploy, where the library starts empty. After 0040's down and
+--      a re-apply it counts EVERY file. An entry whose required film or
+--      exhibition file is quarantined stays listed (the publish check sees
+--      the row), but its download fails closed: re-upload it;
 --   9  approved accounts on the admin roster. Under D-PL1-d these are the
 --      admins; the guards in 0040 keep this at one or more.
 
@@ -93,18 +97,23 @@ from (
 
   union all
   select 8, 'audit: file rows quarantined (no stamp; never served)',
-         coalesce(y.bad || ' of ' || y.total || ' file(s)', 'n/a (0040 not applied)'),
+         coalesce(y.bad || ' of ' || y.total || ' file(s)'
+                  || coalesce(': ' || nullif(y.which, ''), ''), 'n/a (0040 not applied)'),
          coalesce(y.bad = 0, false)
   from (
     select (xpath('/row/bad/text()', x.doc))[1]::text::bigint as bad,
-           (xpath('/row/total/text()', x.doc))[1]::text::bigint as total
+           (xpath('/row/total/text()', x.doc))[1]::text::bigint as total,
+           (xpath('/row/which/text()', x.doc))[1]::text as which
     from (
       select case when to_regclass('public.program_library_files') is not null
                    and exists (select 1 from information_schema.columns
                                where table_schema = 'public' and table_name = 'program_library_files'
                                  and column_name = 'attested_at') then
         query_to_xml($q$
-          select count(*) as total, count(*) filter (where attested_at is null) as bad
+          select count(*) as total, count(*) filter (where attested_at is null) as bad,
+                 (select string_agg(q.entry_id || ':' || q.role, ', ' order by q.entry_id, q.role)
+                  from (select f2.entry_id, f2.role from public.program_library_files f2
+                        where f2.attested_at is null order by f2.entry_id, f2.role limit 20) q) as which
           from public.program_library_files
         $q$, false, true, '')
       end as doc

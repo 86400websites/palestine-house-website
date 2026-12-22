@@ -131,15 +131,17 @@ test.describe("as the pending partner", () => {
         page.getByRole("heading", { name: PENDING_HEADING }),
         `no pending notice on ${path}`,
       ).toBeVisible({ timeout: 30_000 });
-      titles.set(path, await page.title());
+      const inLibrary = path.startsWith("/program/library");
+      if (inLibrary) titles.set(path, await page.title());
       for (const headers of [undefined, { RSC: "1" }] as const) {
         const { body } = await probe(request, path, headers);
         expectNothingNamed(body, `pending ${path}`);
-        if (!headers) titles.set(`${path} (html)`, titleOf(body));
+        if (inLibrary && !headers) titles.set(`${path} (html)`, titleOf(body));
       }
     }
-    // One title for all of them: the tab cannot tell a collection that exists
-    // from one that does not, or the library from the rest of /program.
+    // One title for every library address, known or not: the tab cannot tell
+    // a collection that exists from one that does not. (/program keeps its
+    // own long-standing "Program" title, which names nothing new.)
     expect(new Set(titles.values()).size, JSON.stringify(Object.fromEntries(titles))).toBe(1);
     await expectFileRoutesShut(request, "pending");
   });

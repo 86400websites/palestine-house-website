@@ -19,8 +19,12 @@
 -- TEST first (WORKFLOW.md §14).
 --
 -- Data: file rows keep working (they lose only their stamp). Re-applying
--- 0040 afterwards adds the column again EMPTY, so every file registered in
--- between is quarantined until it is re-uploaded through the editor.
+-- 0040 afterwards adds the column again EMPTY and nothing can re-stamp a
+-- row (the accepted upload that stamped it was released at its save), so
+-- EVERY file in the library is quarantined, not only those registered in
+-- between: each must be re-uploaded through the editor. An entry whose
+-- required file is quarantined stays listed, but its download fails closed.
+-- Row 8 of 0040_verify_PROD_safe_readonly.sql names them.
 
 begin;
 
