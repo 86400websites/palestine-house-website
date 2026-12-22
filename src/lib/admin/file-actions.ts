@@ -269,6 +269,8 @@ function revalidateFiles() {
   revalidatePath("/admin/content/focus-areas");
   for (const section of ["setup", "operate", "program", "support"]) {
     revalidatePath(`/${section}`);
+    /* PL1: Program’s focus areas render at /program/guides. */
+    if (section === "program") revalidatePath("/program/guides");
     revalidatePath(`/${section}/[topic]/guide`, "page");
   }
 }

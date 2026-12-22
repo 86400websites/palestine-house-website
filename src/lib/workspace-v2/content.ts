@@ -9,6 +9,7 @@ import {
 import { renderMarkdown } from "@/lib/workspace/markdown";
 import { PLATFORM_PAGES, RESOURCE_KINDS, type PlatformPageKey } from "./spec";
 import { stripGuideCover } from "./guide-cover";
+import { sectionExplorerHref } from "./section-href";
 import { fileKindOf, OVERVIEW_CODE, SHARED_RESOURCES } from "./shared-resources";
 import type { ResourceRow } from "@/lib/workspace/types";
 import type {
@@ -375,7 +376,7 @@ export const getSearchIndex = cache(async (): Promise<PwSearchItem[]> => {
     const section = row.section_slug;
     const page = pages[section];
 
-    const topicHref = `/${section}#topic-${encodeURIComponent(row.slug)}`;
+    const topicHref = `${sectionExplorerHref(section)}#topic-${encodeURIComponent(row.slug)}`;
     const topicPath = `${page.label} › ${row.group_name}`;
     const filePath = `${page.label} › ${row.title}`;
 

@@ -161,6 +161,7 @@ export async function savePlatformSectionAction(
   revalidatePath("/dashboard");
   if (d.slug !== "about") {
     revalidatePath(`/${d.slug}`);
+    if (d.slug === "program") revalidatePath("/program/guides");
     revalidatePath(`/${d.slug}/[topic]/guide`, "page");
   }
   return { ok: true, message: "Saved." };
@@ -244,6 +245,8 @@ function revalidatePlatform() {
   revalidatePath("/admin/content/focus-areas");
   for (const section of ["setup", "operate", "program", "support"]) {
     revalidatePath(`/${section}`);
+    /* PL1: Program’s focus areas render at /program/guides. */
+    if (section === "program") revalidatePath("/program/guides");
     revalidatePath(`/${section}/[topic]/guide`, "page");
   }
 }

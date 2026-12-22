@@ -23,13 +23,24 @@ export const PLATFORM_ROUTES = [
   "/setup",
   "/operate",
   "/program",
+  "/program/guides",
+  "/program/library",
+  "/program/library/films",
+  "/program/library/exhibitions",
+  "/program/library/artists",
+  "/program/library/speakers",
+  "/program/library/others",
   "/support",
 ] as const;
+
+/* PL1: /program is a two-card landing; its six focus areas moved to
+   /program/guides, so every toolkit check reads that page. */
+export const TOOLKIT_SECTIONS = ["/setup", "/operate", "/program/guides", "/support"] as const;
 
 export const SECTION_TOPIC_COUNTS: Record<string, number> = {
   "/setup": 5,
   "/operate": 6,
-  "/program": 6,
+  "/program/guides": 6,
   "/support": 5,
 };
 
@@ -41,6 +52,8 @@ export const ADMIN_ROUTES = [
   "/admin/content/focus-areas",
   "/admin/content/files",
   "/admin/content/admins",
+  "/admin/content/program-library",
+  "/admin/content/program-library/new?collection=films",
 ] as const;
 
 /* PG-005 — next.config.ts redirects: nine parents, four with children. */
@@ -77,6 +90,7 @@ export const ADMIN_MARKERS = [
   "Files.",
   "Admins",
   "Admins.",
+  "Only published entries are visible to approved members.",
 ] as const;
 
 /* The two notices an unapproved account gets on /dashboard, the four section pages
@@ -185,7 +199,7 @@ export async function discoverPlatformContent(
   const page = await context.newPage();
 
   const guideLinks: string[] = [];
-  for (const section of ["/setup", "/operate", "/program", "/support"]) {
+  for (const section of TOOLKIT_SECTIONS) {
     /* The section pages STREAM their topic cards — scraping at `load` races
        the content and reads an empty page (first-run lesson). Wait for the
        first guide link, retrying the navigation once on a transient failure. */

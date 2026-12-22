@@ -57,7 +57,7 @@ import { isAdmin } from "@/lib/auth/profile";
 
 export const metadata: Metadata = { title: "Content admin" };
 
-const SECTIONS = [
+const SECTIONS: { href: string; title: string; desc: string; fullLoad?: true }[] = [
   {
     href: "/admin/content/pages",
     title: "Pages",
@@ -72,6 +72,18 @@ const SECTIONS = [
     href: "/admin/content/files",
     title: "Files",
     desc: "The guide and templates a partner downloads.",
+  },
+  {
+    /* PL1: the Program Library's films, exhibitions and contacts.
+       fullLoad: the editor's resumable uploads need the wider connect-src
+       that next.config.ts sends ONLY for /admin/content/program-library/*.
+       A CSP belongs to the document, so a client-side <Link> navigation
+       would keep this page's connect-src 'self' and block every upload
+       (PL1 review round 1, finding 1). A plain <a> loads a new document. */
+    href: "/admin/content/program-library",
+    title: "Program Library",
+    desc: "Films, exhibitions and contacts for the member library.",
+    fullLoad: true,
   },
   {
     href: "/admin/content/admins",
@@ -91,12 +103,19 @@ export default async function ContentAdminPage() {
         their files — and who can change it.
       </p>
       <div className="adm-hub">
-        {SECTIONS.map((s) => (
-          <Link key={s.href} href={s.href} className="adm-hub-card">
-            <h2>{s.title}</h2>
-            <p>{s.desc}</p>
-          </Link>
-        ))}
+        {SECTIONS.map((s) =>
+          s.fullLoad ? (
+            <a key={s.href} href={s.href} className="adm-hub-card">
+              <h2>{s.title}</h2>
+              <p>{s.desc}</p>
+            </a>
+          ) : (
+            <Link key={s.href} href={s.href} className="adm-hub-card">
+              <h2>{s.title}</h2>
+              <p>{s.desc}</p>
+            </Link>
+          ),
+        )}
       </div>
     </div>
   );
