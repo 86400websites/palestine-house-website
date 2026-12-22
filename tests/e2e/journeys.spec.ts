@@ -1923,6 +1923,7 @@ test("PL-017/PL-018 (J14): an overwrite-capable upload token minted while a rese
     // blocked the app's delete, this would delete it now and fail).
     const entry = await robot.client.rpc("admin_get_program_library_entry", { p_id: entryId });
     expect(entry.error, "the admin robot could not read the entry").toBeNull();
+    expect(entry.data ?? [], "the admin robot could not read the entry").toHaveLength(1);
     const roles = ((entry.data as { files?: { role?: string }[] }[] | null)?.[0]?.files ?? []).map(
       (f) => f.role,
     );
@@ -1944,6 +1945,12 @@ test("PL-017/PL-018 (J14): an overwrite-capable upload token minted while a rese
       "the app's upload token expired before the released-bytes check",
     ).toBeGreaterThan(Date.now() + 30_000);
     const back = await store.uploadToSignedUrl(path, seen.appToken!, B, { contentType: "image/png" });
+    /* "Already exists" here means the app's delete left the cover's bytes
+       and the admin's remove() above could not see them: cleanup is broken. */
+    expect(
+      back.error && /exist|duplicate/i.test(back.error.message) ? back.error.message : null,
+      "🔴 the app's delete left the released cover's bytes, and remove() cannot see them",
+    ).toBeNull();
     expect(back.error, "could not put bytes back at the released path: the check would prove nothing").toBeNull();
     /* Read everything first, then delete, then judge: a red read must not
        leave the bytes behind. */

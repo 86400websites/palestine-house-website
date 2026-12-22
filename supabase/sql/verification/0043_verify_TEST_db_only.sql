@@ -26,13 +26,24 @@
 -- THE REGRESSION (round 5, finding 1). Three files are released by one save
 -- while their objects survive (the server's delete "failed"): a QUARANTINED
 -- film that the save removes (Q), a QUARANTINED promo that the save
--- replaces (Q2), and the stamped cover the save removes (R, superseded).
--- After the save, no read operation (download, info, sign, sign_many, list,
--- list_v2, or none) shows any of them to A, while remove() and the single
--- delete still delete them. Members and pending accounts see nothing.
+-- replaces with S (Q2), and the stamped cover the save removes (R). After
+-- the save, none of them is visible to A under any operation Storage names
+-- for objects (src/http/routes/operations.ts at supabase/storage afb259d:
+-- the REST, render, TUS and S3 object operations, copy and move, plus no
+-- operation at all) except Storage's two deletes, remove() (delete_many)
+-- and the single delete, which still delete them. Before the save, the
+-- quarantined Q and the orphan X are hidden under every one of those too.
+-- Members and pending accounts see Q under no operation, the deletes
+-- included, and delete nothing.
 --
--- Expected message: "PROBE 0043 bad=0 (aborted, nothing written): | ... ok"
--- with every check marked ok. Any BAD(...) shows what came back instead.
+-- What this does NOT cover (by design of 0043): a link an admin session
+-- signed while an object was still readable keeps working for the lifetime
+-- it chose, Storage serving it by name as its own role; the server's key
+-- bypasses these policies. See docs/program-library/DEPLOYMENT.md.
+--
+-- Expected message: "PROBE 0043 bad=0 ok=320 (aborted, nothing written)",
+-- followed by the named checks. Any BAD(...) shows what came back instead;
+-- the operation loops report failures only.
 
 do $probe$
 declare
@@ -42,9 +53,30 @@ declare
   u_r uuid; u_s uuid; u_s2 uuid; u_o uuid;
   p_r text; p_s text; p_s2 text; p_o text; p_q text; p_q2 text; p_x text;
   o_r uuid; o_s uuid; o_s2 uuid; o_q uuid; o_q2 uuid;
-  reads text[] := array['storage.object.get_authenticated', 'object.get_authenticated_info',
-                        'storage.object.sign', 'storage.object.sign_many',
-                        'storage.object.list', 'storage.object.list_v2', ''];
+  -- Every object operation in Storage's operations.ts (afb259d), the CDN
+  -- object purge included, except the two deletes, and no operation at all.
+  reads text[] := array[
+    'storage.object.copy', 'storage.object.upload', 'storage.object.get_public',
+    'storage.object.get_authenticated', 'storage.object.info_authenticated',
+    'storage.object.info_public', 'object.get_authenticated_info',
+    'object.head_authenticated_info', 'storage.object.get_signed',
+    'storage.object.sign_upload_url', 'storage.object.sign', 'storage.object.sign_many',
+    'storage.object.list', 'storage.object.list_v2', 'storage.object.move',
+    'storage.object.upload_update', 'storage.object.upload_signed',
+    'storage.render.image_authenticated', 'storage.render.image_public',
+    'storage.render.image_sign',
+    'storage.tus.upload.create', 'storage.tus.upload.part', 'storage.tus.upload.get',
+    'storage.tus.upload.delete',
+    'storage.s3.upload', 'storage.s3.upload.part', 'storage.s3.upload.part_copy',
+    'storage.s3.upload.abort_multipart', 'storage.s3.upload.complete_multipart',
+    'storage.s3.upload.create_multipart', 'storage.s3.upload.list_multipart',
+    'storage.s3.upload.list_parts', 'storage.cdn.purge_object_cache',
+    'storage.s3.object.copy', 'storage.s3.object.get', 'storage.s3.object.get_attributes',
+    'storage.s3.object.list', 'storage.s3.object.info', 'storage.s3.object.delete_many',
+    'storage.s3.object.delete', 'storage.s3.object.get_tagging',
+    ''];
+  every_op text[];
+  n_ok int := 0;
   v_checks text[] := array[]::text[];
   chk text[];
   op text; who text; obj text;
@@ -121,7 +153,7 @@ begin
       format('select count(*)::text from storage.objects where bucket_id = ''program-library'' and name = %L', p_r), 'ok:1', 'storage.object.get_authenticated'],
     array['authenticated', v_admin::text, 'A signs staged S (the server checks its bytes)',
       format('select count(*)::text from storage.objects where bucket_id = ''program-library'' and name = %L', p_s), 'ok:1', 'storage.object.sign'],
-    array['authenticated', v_admin::text, 'A upserts at open O (an upload probe reads it back)',
+    array['authenticated', v_admin::text, 'A mints an upsert upload link at open O (its probe reads the row back)',
       format('select count(*)::text from storage.objects where bucket_id = ''program-library'' and name = %L', p_o), 'ok:1', 'storage.object.sign_upload_url'],
     array['postgres', '', 'Storage overwrites staged S2 after its seal',
       format('with x as (update storage.objects set version = ''probe-vs2b'' where id = %L returning 1) select count(*)::text from x', o_s2), 'ok:1', ''],
@@ -162,16 +194,21 @@ begin
       v_checks := v_checks || array[
         array['authenticated', v_admin::text,
           format('A reads released %s [%s]',
-                 case obj when p_q then 'quarantined Q (removed)' when p_q2 then 'quarantined Q2 (replaced)' else 'superseded R' end,
+                 case obj when p_q then 'quarantined Q (removed)' when p_q2 then 'quarantined Q2 (replaced)' else 'stamped R (removed)' end,
                  coalesce(nullif(op, ''), 'no operation')),
           format('select count(*)::text from storage.objects where bucket_id = ''program-library'' and name = %L', obj), 'ok:0', op]
       ];
     end loop;
   end loop;
+  every_op := reads || array['storage.object.delete_many', 'storage.object.delete'];
   foreach who in array array[v_member::text, v_pending::text] loop
+    foreach op in array every_op loop
+      v_checks := v_checks || array[
+        array['authenticated', who, format('%s reads released Q [%s]', case who when v_member::text then 'B (member)' else 'C (pending)' end, coalesce(nullif(op, ''), 'no operation')),
+          format('select count(*)::text from storage.objects where bucket_id = ''program-library'' and name = %L', p_q), 'ok:0', op]
+      ];
+    end loop;
     v_checks := v_checks || array[
-      array['authenticated', who, format('%s reads released Q under remove()', case who when v_member::text then 'B (member)' else 'C (pending)' end),
-        format('select count(*)::text from storage.objects where bucket_id = ''program-library'' and name = %L', p_q), 'ok:0', 'storage.object.delete_many'],
       array['authenticated', who, format('%s deletes released Q under remove()', case who when v_member::text then 'B (member)' else 'C (pending)' end),
         format('with x as (delete from storage.objects where bucket_id = ''program-library'' and name = %L returning 1) select count(*)::text from x', p_q), 'ok:0', 'storage.object.delete_many']
     ];
@@ -211,7 +248,10 @@ begin
     end;
     -- A value must match exactly; an error by its leading code and text.
     if got = chk[5] or (chk[5] not like 'ok:%' and left(got, length(chk[5])) = chk[5]) then
-      r := r || ' | ' || chk[3] || ' ok';
+      n_ok := n_ok + 1;
+      -- Named checks are listed; the operation loops (a [...] in the name)
+      -- report failures only.
+      if chk[3] !~ '\[' then r := r || ' | ' || chk[3] || ' ok'; end if;
     else
       bad := bad + 1;
       r := r || ' | ' || chk[3] || ' BAD(' || got || ')';
@@ -220,6 +260,6 @@ begin
 
   set local role postgres;
   perform set_config('storage.operation', '', true);
-  raise exception 'PROBE 0043 bad=% (aborted, nothing written):%', bad, r;
+  raise exception 'PROBE 0043 bad=% ok=% (aborted, nothing written):%', bad, n_ok, r;
 end
 $probe$;

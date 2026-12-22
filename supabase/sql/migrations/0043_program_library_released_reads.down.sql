@@ -13,11 +13,25 @@
 --
 -- Rollback order: 0043 down, then 0042 down (optional), then 0041 down, and
 -- so on (docs/program-library/DEPLOYMENT.md). 0041's down drops this helper
--- whichever version is in place, so running this file first is optional.
+-- whichever version is in place, so running this file first is optional;
+-- after 0041's down, this file refuses (nothing to undo).
 --
 -- Data: nothing is touched.
 
 begin;
+
+-- Refuse when 0043 is not what is in place: after 0041's down there is no
+-- helper and nothing to undo, and putting 0041's back would make 0040's
+-- down think 0041 is still applied.
+do $$
+begin
+  if not exists (select 1 from pg_proc p
+                 where p.oid = to_regprocedure('public.program_library_object_readable(text,uuid,text)')
+                   and p.prosrc ~ 'allow_any_operation') then
+    raise exception '0043 down: 0043 is not applied (if 0041''s down already ran, there is nothing to undo)';
+  end if;
+end;
+$$;
 
 -- ===================== verbatim from 0041 (begins) ===========================
 create or replace function public.program_library_object_readable(p_name text, p_id uuid, p_version text)
