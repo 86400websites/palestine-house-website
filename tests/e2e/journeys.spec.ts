@@ -1913,10 +1913,12 @@ test("PL-017 (J14): an overwrite-capable upload token minted while a reservation
     cleaned = true;
     await expect
       .poll(
-        async () =>
-          ((await store.list(`entries/${entryId}/cover`)).data ?? []).some((o) =>
-            path.endsWith(`/${o.name}`),
-          ),
+        async () => {
+          /* A failed list must fail the check, never read as "deleted". */
+          const listed = await store.list(`entries/${entryId}/cover`);
+          if (listed.error) throw new Error(`listing the cover folder failed: ${listed.error.name}`);
+          return (listed.data ?? []).some((o) => path.endsWith(`/${o.name}`));
+        },
         { timeout: 30_000, message: "🔴 the guard blocked the app's own delete of a released cover" },
       )
       .toBe(false);

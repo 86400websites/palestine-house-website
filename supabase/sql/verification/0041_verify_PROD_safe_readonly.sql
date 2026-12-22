@@ -9,8 +9,10 @@
 -- policies again), except 0037's row 5, which reads false from 0039 on by
 -- design.
 --
--- Every `ok` is true once 0037 to 0041 are applied. Before 0041, rows 1 to 7
--- read false: that is the "not yet applied" signal, not a failure. Nothing is
+-- Every `ok` is true once 0037 to 0041 are applied. Before 0041, rows 1 to 6
+-- read false: that is the "not yet applied" signal, not a failure. Row 7 reads
+-- false before 0039 and in the 0040 state, but true after 0039 alone (its four
+-- policies all name the gate), so it is not an "applied" signal by itself. Nothing is
 -- assumed to exist; the library's own tables are reached through
 -- query_to_xml only after to_regclass finds them, and every query handed to
 -- it is an aggregate, so it always returns one row.

@@ -20,9 +20,12 @@
 -- SQL owner; storage.allow_delete_query is set for the block so delete RLS
 -- can be probed past Storage's own guard.
 --
--- Not reachable from one session, so covered by inspection and by the hosted
--- journey PL-017 (J14): the FOR SHARE lock the stamp now takes, which makes a
--- concurrent overwrite wait for the save and then meet the guard.
+-- Not reachable from one session, so covered by inspection only: the FOR
+-- SHARE lock the stamp now takes, which makes an overwrite racing the save
+-- wait for it and then meet the guard. The sequential case is here ("registering
+-- S's accepted identity now refused by the stamp"). The hosted journey PL-017
+-- (J14) attacks only after the save has committed: it proves §1 (the guard on
+-- a registered object) on real Storage, not the race.
 --
 -- Expected message: "PROBE 0041 bad=0 (aborted, nothing written): | ... ok"
 -- with every check marked ok. Any BAD(...) shows what came back instead.
