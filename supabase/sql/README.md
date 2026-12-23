@@ -154,10 +154,15 @@ change, decide on purpose: keep it (only if it's backwards-compatible) or run th
 3. **Safe functions only.** Every `SECURITY DEFINER` function pins `search_path = ''`, uses
    fully-qualified names, decides access from `auth.uid()` (never from arguments it's handed),
    returns only the columns needed, and has `EXECUTE` revoked from `public` + `anon` then
-   granted to `authenticated` only (lessons baked in by 0005 and 0006).
+   granted to `authenticated` only (lessons baked in by 0005 and 0006). The one exception is
+   PL1's three service-only functions (`program_library_file_for_user`,
+   `program_library_seal_upload`, `program_library_accept_upload`, `0039`): granted to `service_role`
+   only, they take a user id the server took from a verified session (D-PL1-c).
 4. **Never the secret key for user data.** No part of the app uses the Supabase secret /
    `service_role` key for normal user reads/writes — those go through the user's own session
-   under RLS, or one of these granted functions.
+   under RLS, or one of these granted functions. The one exception is
+   `src/lib/program-library/privileged.ts` (D-PL1-c), which signs Program Library files and seals and
+   accepts uploads, only after the caller's own session has said yes.
 5. **Changes are additive / backwards-compatible.** The currently deployed site must work both
    before and after a change (expand → migrate → contract).
 

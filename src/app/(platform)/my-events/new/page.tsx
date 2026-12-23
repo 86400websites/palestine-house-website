@@ -1,10 +1,11 @@
+import { headers } from "next/headers";
+import { prefersArabic } from "@/lib/planning/beta";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
-import { getMyProfile } from "@/lib/auth/profile";
-import { createClient } from "@/lib/supabase/server";
 import { getAiAvailability } from "@/lib/planning/queries";
 import { STARTING_PATHS } from "@/lib/planning/stages";
-import { PwPendingState } from "@/components/workspace-v2/pw-pending-state";
+import { PeBetaLimited } from "@/components/planning/pe-beta";
+import { getPlanningSession } from "@/lib/planning/queries";
 import { PeStartComposer } from "@/components/planning/pe-start-composer";
 
 /* /my-events/new — begin a new event with a sentence (EP1).
@@ -20,18 +21,14 @@ export const dynamic = "force-dynamic";
 type Props = { searchParams: Promise<{ path?: string }> };
 
 export default async function NewEventPage({ searchParams }: Props) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect("/login?next=/my-events/new");
-
-  const profile = await getMyProfile();
-  if (!profile?.is_approved) return <PwPendingState contactFallback />;
+  const session = await getPlanningSession();
+  if (!session.ok && session.reason === "auth") redirect("/login?next=/my-events");
+  if (!session.ok) return <PeBetaLimited />;
+  const arabic = prefersArabic((await headers()).get("accept-language"));
 
   const { path } = await searchParams;
   const initialPath = STARTING_PATHS.some((p) => p.id === path) ? path! : null;
   const ai = await getAiAvailability();
 
-  return <PeStartComposer aiAvailable={ai.available} initialPathId={initialPath} />;
+  return <PeStartComposer arabic={arabic} aiAvailable={ai.available} initialPathId={initialPath} />;
 }

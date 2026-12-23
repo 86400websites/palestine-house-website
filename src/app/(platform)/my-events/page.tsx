@@ -1,9 +1,8 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
-import { getMyProfile } from "@/lib/auth/profile";
-import { createClient } from "@/lib/supabase/server";
 import { listMyEvents } from "@/lib/planning/queries";
-import { PwPendingState } from "@/components/workspace-v2/pw-pending-state";
+import { PeBetaLimited } from "@/components/planning/pe-beta";
+import { getPlanningSession } from "@/lib/planning/queries";
 import { PeEventsList } from "@/components/planning/pe-events-list";
 
 /* /my-events — the partner's private collection of events (EP1).
@@ -19,14 +18,9 @@ export const metadata: Metadata = { title: "My Events" };
 export const dynamic = "force-dynamic";
 
 export default async function MyEventsPage() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect("/login?next=/my-events");
-
-  const profile = await getMyProfile();
-  if (!profile?.is_approved) return <PwPendingState contactFallback />;
+  const session = await getPlanningSession();
+  if (!session.ok && session.reason === "auth") redirect("/login?next=/my-events");
+  if (!session.ok) return <PeBetaLimited />;
 
   const events = await listMyEvents();
   return (

@@ -339,12 +339,12 @@ test("reply choices stay in the footer and are accepted only as a valid set", ()
 
 const valid = (m: string) => isValidModelName(m);
 
-const BASE = { PLANNING_AI_ENABLED: "true", GEMINI_API_KEY: "k", SUPABASE_SECRET_KEY: "s", GEMINI_MODEL: "gemini-test-pinned" };
+const BASE = { PLANNING_AI_ENABLED: "true", GEMINI_API_KEY: "k", DARB_TEST_SUPABASE_SECRET_KEY: "s", GEMINI_MODEL: "gemini-test-pinned" };
 
 test("AI is off unless explicitly enabled and fully configured", () => {
   assert.deepEqual(checkAiEligibility(readAiConfig({}), valid), { ok: false, reason: "disabled" });
   assert.deepEqual(checkAiEligibility(readAiConfig({ ...BASE, PLANNING_AI_ENABLED: "yes" }), valid), { ok: false, reason: "disabled" });
-  for (const missing of ["GEMINI_API_KEY", "SUPABASE_SECRET_KEY", "GEMINI_MODEL"] as const) {
+  for (const missing of ["GEMINI_API_KEY", "DARB_TEST_SUPABASE_SECRET_KEY", "GEMINI_MODEL"] as const) {
     const env: Record<string, string | undefined> = { ...BASE, [missing]: undefined };
     assert.deepEqual(checkAiEligibility(readAiConfig(env), valid), { ok: false, reason: "not_configured" }, missing);
   }

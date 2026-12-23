@@ -1,6 +1,7 @@
 import "server-only";
 
 import { cache } from "react";
+import { betaPolicy } from "./beta";
 import { createClient } from "@/lib/supabase/server";
 import { getMyProfile } from "@/lib/auth/profile";
 import { AI_CONSENT_VERSION, checkAiEligibility, readAiConfig } from "./ai/config";
@@ -163,13 +164,15 @@ export type PlanningSession =
 
 /* Authenticated AND approved, read live on every request. */
 export async function getPlanningSession(): Promise<PlanningSession> {
+  const policy = betaPolicy();
+  if (!policy.ready) return { ok: false, reason: "pending" };
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) return { ok: false, reason: "auth" };
   const profile = await getMyProfile();
-  if (!profile?.is_approved) return { ok: false, reason: "pending" };
+  if (!profile?.is_approved || !policy.permits(user.id)) return { ok: false, reason: "pending" };
   return { ok: true, supabase, userId: user.id };
 }
 

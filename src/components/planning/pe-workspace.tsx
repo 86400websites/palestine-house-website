@@ -8,6 +8,8 @@ import { STAGES, type StageKey } from "@/lib/planning/stages";
 import type { AiAvailability, EventBundle } from "@/lib/planning/types";
 import { usePwToast } from "@/components/workspace-v2/pw-toast";
 import { useRouter } from "next/navigation";
+import { PeBetaBadge, PeBetaNotice } from "./pe-beta";
+import { isRtlText } from "@/lib/planning/format";
 import { PeChat } from "./pe-chat";
 import { PeGuided } from "./pe-guided";
 import { PeDialog, PeProgressBar, PeSaveStatus } from "./pe-primitives";
@@ -21,19 +23,20 @@ import { WorkspaceProvider, useWorkspace } from "./pe-workspace-context";
 export type WorkspaceView = "chat" | "plan" | "tasks";
 type Panel = "details" | "journey" | "tasks" | "export" | "rename" | "delete";
 
-export function PeWorkspace({ initial, ai, initialView }: {
+export function PeWorkspace({ initial, ai, initialView, arabic = false }: {
   initial: EventBundle;
   ai: AiAvailability;
   initialView: WorkspaceView;
+  arabic?: boolean;
 }) {
   return (
     <WorkspaceProvider key={initial.event.id} initial={initial} ai={ai}>
-      <WorkspaceLayout initialView={initialView} />
+      <WorkspaceLayout initialView={initialView} arabic={arabic} />
     </WorkspaceProvider>
   );
 }
 
-function WorkspaceLayout({ initialView }: { initialView: WorkspaceView }) {
+function WorkspaceLayout({ initialView, arabic }: { initialView: WorkspaceView; arabic: boolean }) {
   const { event, tasks, progress, ai, saveState, save, reload } = useWorkspace();
   const { showToast } = usePwToast();
   const router = useRouter();
@@ -108,6 +111,7 @@ function WorkspaceLayout({ initialView }: { initialView: WorkspaceView }) {
             <button type="button" onClick={() => setPanel("rename")} title={event.title} aria-label={`Rename event: ${event.title}`}>
               <span dir="auto">{event.title}</span>
             </button>
+            <PeBetaBadge />
           </h1>
           <div className="pe-conversation-actions">
             <PeSaveStatus state={saveState} compact />
@@ -151,6 +155,7 @@ function WorkspaceLayout({ initialView }: { initialView: WorkspaceView }) {
           </div>
         </div>
       </header>
+      <PeBetaNotice arabic={arabic || isRtlText([event.title, event.description].filter(Boolean).join(" "))} />
 
       {ai.available ? <PeChat /> : <PeGuided reason={ai.reason} />}
 

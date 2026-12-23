@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, Spectral } from "next/font/google";
 import { Providers } from "@/app/providers";
+import { betaEntryUrl, betaPolicy } from "@/lib/planning/beta";
 import { SiteChrome } from "@/components/layout/site-chrome";
 import { SiteHeader } from "@/components/layout/site-header";
 import { SiteFooter } from "@/components/layout/site-footer";
@@ -90,7 +91,7 @@ export default function RootLayout({
           {/* Public chrome on marketing/auth routes; gated routes (the
               (platform) group + /admin) bring their own shell — see SiteChrome
               (GATED_PREFIXES). */}
-          <SiteChrome header={<SiteHeader />} footer={<SiteFooter />}>
+          <SiteChrome beta={betaPolicy().beta} header={<SiteHeader darbBeta={!!betaEntryUrl()} />} footer={<SiteFooter />}>
             {children}
           </SiteChrome>
         </Providers>

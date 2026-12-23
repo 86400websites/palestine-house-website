@@ -1,5 +1,6 @@
 "use client";
 
+import { PeBetaBadge, PeBetaNotice } from "./pe-beta";
 import { StarMark } from "@/components/shared/ornament";
 import { ASSISTANT_GREETING } from "@/lib/planning/copy";
 import { STARTING_PATHS } from "@/lib/planning/stages";
@@ -10,14 +11,15 @@ const starters = [
   { id: "first-event", label: "I’m organising my first event" },
 ] as const;
 
-export function PeWelcome({ headingId, page = false, live = false }: { headingId?: string; page?: boolean; live?: boolean }) {
+export function PeWelcome({ headingId, page = false, live = false, arabic = false }: { headingId?: string; page?: boolean; live?: boolean; arabic?: boolean }) {
   const Heading = page ? "h1" : "h2";
   return (
     <div className="pe-welcome">
       <span className="pe-welcome-seal" aria-hidden="true"><StarMark /></span>
-      {live && <p className="pe-darb-label">Darb <span aria-hidden="true">·</span> <span lang="ar" dir="rtl">درب</span></p>}
+      {page && <p className="pe-darb-label">Darb <span aria-hidden="true">·</span> <span lang="ar" dir="rtl">درب</span> <PeBetaBadge /></p>}
       <Heading id={headingId}>What are you imagining?</Heading>
       <p>{live ? ASSISTANT_GREETING : "Every meaningful gathering starts with an idea."}</p>
+      {page && <PeBetaNotice arabic={arabic} />}
     </div>
   );
 }

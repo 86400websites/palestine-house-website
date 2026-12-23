@@ -1,3 +1,4 @@
+import { betaPolicy } from "@/lib/planning/beta";
 import { buildPlanWord, PLAN_WORD_CONTENT_TYPE } from "@/lib/planning/plan-word";
 import { planFileName } from "@/lib/planning/plan-text";
 import { getPlanningSession, isUuid, loadEventBundle } from "@/lib/planning/queries";
@@ -7,6 +8,7 @@ export const runtime = "nodejs";
 const cacheHeaders = { "Cache-Control": "private, no-store" };
 
 export async function GET(request: Request, { params }: { params: Promise<{ eventId: string }> }) {
+  if (!betaPolicy().ready) return new Response("Darb Beta is unavailable.", { status: 503, headers: cacheHeaders });
   const session = await getPlanningSession();
   if (!session.ok) {
     return new Response("Event plan unavailable.", {

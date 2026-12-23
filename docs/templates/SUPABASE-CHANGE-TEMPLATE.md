@@ -17,7 +17,7 @@
 | Field | Value |
 |---|---|
 | Change name | [CHANGE_NAME] |
-| Migration number | `[NNNN]` — **must be 0035 or higher** (see §2) |
+| Migration number | `[NNNN]` — **must be 0044 or higher** (see §2) |
 | Sprint · branch · PR | [SPRINT_ID] · `claude/[BRANCH_NAME]` · #[PR_NUMBER] |
 | Change class | **[additive · rewriting · destructive]** — classify in §5 before writing any SQL |
 | Tables / functions / policies touched | [LIST] |
@@ -29,13 +29,14 @@
 
 ## 2. Migration numbering (verify, do not assume)
 
-Production is on **`0034`**, and **migrations `0027`–`0034` are applied to production and IMMUTABLE**
+Production is on **`0043`**, and **migrations `0027`–`0034` and `0037`–`0043` are applied to production and IMMUTABLE**
 ([`AGENTS.md`](../../AGENTS.md)). Never edit an applied migration to fix it — **any fix is a new migration,
-`0035` or higher.**
+`0044` or higher.** `0035` and `0036` are taken: they belong to the unmerged Darb branch and are applied on the
+non-production project only.
 
 - [ ] Listed `supabase/sql/migrations/` and taken the next free number: `[NNNN]`
 - [ ] Confirmed no other open branch has claimed `[NNNN]`
-- [ ] No file numbered `0027`–`0034` appears in this diff
+- [ ] No file numbered `0027`–`0034` or `0037`–`0043` appears in this diff
 
 ## 3. What and why
 

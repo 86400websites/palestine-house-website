@@ -47,13 +47,16 @@ export function SiteChrome({
   header,
   footer,
   children,
+  beta,
 }: {
   header: ReactNode;
   footer: ReactNode;
   children: ReactNode;
+  beta?: boolean;
 }) {
   const pathname = usePathname() ?? "";
   if (isGated(pathname)) return <>{children}</>;
+  if (beta) return <main id="main-content">{children}</main>;
 
   return (
     <div className="ph-page">

@@ -3,7 +3,11 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { PwShell } from "@/components/workspace-v2/pw-shell";
 import { getMyProfile } from "@/lib/auth/profile";
-import { getAiAvailability } from "@/lib/planning/queries";
+import Link from "next/link";
+import { signOutAction } from "@/lib/auth/actions";
+import { PwToastProvider } from "@/components/workspace-v2/pw-toast";
+import { PeBetaBadge } from "@/components/planning/pe-beta";
+import { betaEntryUrl, betaPolicy } from "@/lib/planning/beta";
 
 /* Workspace v2 route group (PP2, Stage 4).
 
@@ -33,18 +37,29 @@ export default async function PlatformLayout({
 }: {
   children: React.ReactNode;
 }) {
+  const beta = betaPolicy();
+  if (beta.beta && !beta.ready) redirect("/darb-beta");
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) {
-    redirect("/login?next=/dashboard");
+    redirect(beta.beta ? "/login?next=/my-events" : "/login?next=/dashboard");
   }
 
+  if (beta.beta) {
+    return <div className="pw-root pe-beta-root"><PwToastProvider>
+      <header className="pe-beta-shell">
+        <Link href="/darb-beta" className="pe-beta-brand">Palestine House</Link>
+        <nav aria-label="Darb Beta">
+          <Link href="/my-events">AI Event Planner <PeBetaBadge /></Link>
+          <form action={signOutAction}><button type="submit">Sign out</button></form>
+        </nav>
+      </header>
+      <main className="pw-main">{children}</main>
+    </PwToastProvider></div>;
+  }
   const profile = await getMyProfile();
-  const plannerLabel = profile?.is_approved
-    ? (await getAiAvailability()).available ? "AI Event Planner" : "Event Planner"
-    : undefined;
-
-  return <PwShell plannerLabel={plannerLabel}>{children}</PwShell>;
+  const plannerHref = profile?.is_approved ? betaEntryUrl() ?? undefined : undefined;
+  return <PwShell plannerHref={plannerHref}>{children}</PwShell>;
 }

@@ -1169,3 +1169,57 @@
   .pw-root .pe-typing span { opacity: 0.6; }
   .pw-root .pe-chat-scroll { scroll-behavior: auto; }
 }
+
+/* Darb Beta entry and workspace. */
+.pe-beta-badge {
+  display: inline-flex;
+  align-items: center;
+  width: max-content;
+  white-space: nowrap;
+  padding: .16em .48em;
+  border-radius: 999px;
+  background: #f1e4d6;
+  color: #6b3d24;
+  font: 600 .68rem/1.35 var(--font-inter, system-ui);
+  vertical-align: middle;
+}
+.pe-beta-notice {
+  margin: 0;
+  padding: .4rem .85rem;
+  color: #315b49;
+  background: #eef2ec;
+  font-size: .78rem;
+  text-align: center;
+}
+.pe-beta-entry {
+  background: #fcfbf8;
+  color: #26231f;
+  max-width: 42rem;
+  padding: clamp(2rem, 7vw, 5rem) 1.5rem;
+  margin-inline: auto;
+  text-align: center;
+}
+.pe-beta-entry h1 { color: #254b3c; font-family: var(--font-spectral, Georgia); font-size: clamp(2.75rem, 7vw, 4.5rem); }
+.pe-beta-entry p { margin-block: 1rem; }
+.pe-beta-entry-mark { display: flex; justify-content: center; align-items: center; gap: .5rem; color: #985c32; }
+.pe-beta-entry-mark svg { width: 1.3rem; height: 1.3rem; }
+.pe-beta-entry-action { display: inline-flex; background: #315b49; color: white; padding: .65rem 1.1rem; border-radius: 999px; }
+.pe-beta-entry-action:focus-visible, .pe-beta-shell :is(a, button):focus-visible { outline: 2px solid #985c32; outline-offset: 3px; }
+.pw-root.pe-beta-root { --pw-header-h: 52px; }
+.pw-root.pe-beta-root .pw-main { padding-top: 0; }
+.pw-root.pe-beta-root .pe-conversation-title { align-items: center; gap: .45rem; }
+.pw-root.pe-beta-root .pe-conversation-title .pe-beta-badge { display: inline-flex; flex: none; }
+.pe-beta-shell { height: var(--pw-header-h); display: flex; align-items: center; justify-content: space-between; gap: .7rem; padding: .4rem clamp(.8rem, 4vw, 2.5rem); background: #fcfbf8; border-bottom: 1px solid #e3ded1; }
+.pe-beta-shell nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .4rem .85rem; }
+.pe-beta-shell nav a, .pe-beta-shell button { font-size: .85rem; color: #254b3c; }
+.pe-beta-brand { font-family: var(--font-spectral, Georgia); color: #254b3c; font-weight: 600; }
+.pe-beta-limited { max-width: 40rem; margin-inline: auto; }
+.pe-beta-limited p { margin-block: .75rem; }
+.pe-beta-limited a { text-decoration: underline; }
+@media (max-width: 500px) {
+  .pe-beta-shell { gap: .4rem; }
+  .pe-beta-shell nav { gap: .3rem .55rem; }
+  .pe-beta-shell nav a, .pe-beta-shell button { font-size: .75rem; }
+  .pe-beta-notice { font-size: .72rem; }
+}
+@media print { .pe-beta-shell, .pe-beta-notice { display: none !important; } }

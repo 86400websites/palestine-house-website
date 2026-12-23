@@ -1,9 +1,8 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
-import { getMyProfile } from "@/lib/auth/profile";
-import { createClient } from "@/lib/supabase/server";
 import { getEventBundle, isUuid } from "@/lib/planning/queries";
-import { PwPendingState } from "@/components/workspace-v2/pw-pending-state";
+import { PeBetaLimited } from "@/components/planning/pe-beta";
+import { getPlanningSession } from "@/lib/planning/queries";
 import { PePlanDocument } from "@/components/planning/pe-plan-document";
 import { PePlanEditor } from "@/components/planning/pe-plan-view";
 
@@ -15,8 +14,7 @@ type Props = { params: Promise<{ eventId: string }>; searchParams: Promise<{ edi
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { eventId } = await params;
-  const profile = await getMyProfile();
-  if (!profile?.is_approved || !isUuid(eventId)) return { title: "Event plan" };
+  if (!isUuid(eventId)) return { title: "Event plan" };
   const bundle = await getEventBundle(eventId);
   return { title: bundle ? `${bundle.event.title} · Event plan` : "Event plan" };
 }
@@ -25,14 +23,9 @@ export const dynamic = "force-dynamic";
 
 export default async function EventPlanPrintPage({ params, searchParams }: Props) {
   const { eventId } = await params;
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect("/login?next=/my-events");
-
-  const profile = await getMyProfile();
-  if (!profile?.is_approved) return <PwPendingState contactFallback />;
+  const session = await getPlanningSession();
+  if (!session.ok && session.reason === "auth") redirect("/login?next=/my-events");
+  if (!session.ok) return <PeBetaLimited />;
 
   const bundle = await getEventBundle(eventId);
   if (!bundle) notFound();

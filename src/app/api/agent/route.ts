@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { createClient } from "@/lib/supabase/server";
+import { betaPolicy } from "@/lib/planning/beta";
 import { createServiceClient } from "@/lib/supabase/service";
 import { AI_CONSENT_VERSION, checkAiEligibility } from "@/lib/planning/ai/config";
 import { createGeminiProvider, isValidModelName } from "@/lib/planning/ai/gemini";
@@ -9,7 +9,7 @@ import { StreamSplitter } from "@/lib/planning/ai/stream-split";
 import { buildSystemInstruction } from "@/lib/planning/ai/system-instruction";
 import { buildModelContext, mergeAiUpdate, selectRecentMessages } from "@/lib/planning/memory";
 import { computeProgress } from "@/lib/planning/progress";
-import { isUuid, loadEventBundle, readServerAiConfig } from "@/lib/planning/queries";
+import { getPlanningSession, isUuid, loadEventBundle, readServerAiConfig } from "@/lib/planning/queries";
 import { redactSensitive } from "@/lib/planning/redact";
 import { parseAiUpdate } from "@/lib/planning/updates";
 import type { AgentErrorCode, AgentStreamEvent } from "@/lib/planning/types";
@@ -106,21 +106,20 @@ function mapProviderError(code: AiProviderErrorCode): { code: AgentErrorCode; re
 
 export async function POST(request: NextRequest) {
   // 1. Configuration only (no location check).
+  if (!betaPolicy().ready) return errorJson(503, "ai_unavailable", COPY.ai_unavailable);
   const config = readServerAiConfig();
   const eligibility = checkAiEligibility(config, isValidModelName);
   if (!eligibility.ok) return errorJson(503, "ai_unavailable", COPY.ai_unavailable);
 
   // 2. Session + live approval.
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return errorJson(401, "unauthenticated", "Your session has expired. Please sign in again.");
-  const { data: profileRows } = await supabase.rpc("get_my_profile");
-  const profile = Array.isArray(profileRows) ? (profileRows[0] as { is_approved?: boolean } | undefined) : undefined;
-  if (!profile?.is_approved) {
-    return errorJson(403, "pending", "Event planning is available once your community access is approved.");
+  const session = await getPlanningSession();
+  if (!session.ok) {
+    return session.reason === "auth"
+      ? errorJson(401, "unauthenticated", "Your session has expired. Please sign in again.")
+      : errorJson(403, "pending", "Darb is available to invited organisers with approved Beta accounts.");
   }
+  const { supabase } = session;
+  const user = { id: session.userId };
 
   // 3. Body: size-capped, strict.
   const declared = Number(request.headers.get("content-length") ?? "0");

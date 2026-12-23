@@ -17,9 +17,11 @@ import { PeStarterOptions, PeWelcome } from "./pe-welcome";
 export function PeStartComposer({
   aiAvailable,
   initialPathId,
+  arabic = false,
 }: {
   aiAvailable: boolean;
   initialPathId: string | null;
+  arabic?: boolean;
 }) {
   const router = useRouter();
   const initial = STARTING_PATHS.find((p) => p.id === initialPathId) ?? null;
@@ -73,7 +75,7 @@ export function PeStartComposer({
         <Link href="/my-events" className="pe-conversation-back"><ArrowLeft size={17} aria-hidden="true" /> My Events</Link>
       </div>
       <div className="pe-start-content">
-        <PeWelcome headingId="pe-start-title" page live={aiAvailable} />
+        <PeWelcome arabic={arabic} headingId="pe-start-title" page live={aiAvailable} />
         <form onSubmit={(e) => { e.preventDefault(); if (canSend) submit(true); }}>
           <div className="pe-composer">
             <label className="pw-sr-only" htmlFor="pe-start-text">Describe your event</label>

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { betaPolicy } from "@/lib/planning/beta";
 import { getSafeOrigin, safeNextPath } from "@/lib/safe-redirect";
 import { upsertContact } from "@/lib/mailchimp/client";
 import { sendEmail } from "@/lib/resend/client";
@@ -27,7 +28,7 @@ export async function signInAction(
   const password = String(formData.get("password") ?? "");
   // Post-login lands on the gated dashboard (pending or approved state) unless
   // a safe ?next= was supplied (e.g. the gate redirect from /admin/approvals).
-  const next = safeNextPath(formData.get("next")?.toString(), "/dashboard");
+  const next = betaPolicy().beta ? "/my-events" : safeNextPath(formData.get("next")?.toString(), "/dashboard");
 
   if (!EMAIL_RE.test(email)) {
     return { error: "Please enter a valid email." };

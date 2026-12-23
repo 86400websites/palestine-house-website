@@ -133,6 +133,9 @@ const PRIVATE_SHELL_FILES = [
   ...walk(src("lib/account")),
   ...walk(src("lib/resources")),
   ...walk(src("components/workspace-v2")),
+  /* PL1: the Program Library is part of the private shell. */
+  ...walk(src("lib/program-library")),
+  ...walk(src("components/program-library")),
 ];
 
 const read = (p: string) => readFileSync(p, "utf8");

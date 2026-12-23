@@ -1,9 +1,10 @@
+import { headers } from "next/headers";
+import { prefersArabic } from "@/lib/planning/beta";
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
-import { getMyProfile } from "@/lib/auth/profile";
-import { createClient } from "@/lib/supabase/server";
 import { getAiAvailability, getEventBundle, isUuid } from "@/lib/planning/queries";
-import { PwPendingState } from "@/components/workspace-v2/pw-pending-state";
+import { PeBetaLimited } from "@/components/planning/pe-beta";
+import { getPlanningSession } from "@/lib/planning/queries";
 import { PeWorkspace } from "@/components/planning/pe-workspace";
 
 /* /my-events/[eventId] — one event's planning workspace (EP1).
@@ -21,8 +22,7 @@ type Props = {
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { eventId } = await params;
-  const profile = await getMyProfile();
-  if (!profile?.is_approved || !isUuid(eventId)) return { title: "My Events" };
+  if (!isUuid(eventId)) return { title: "My Events" };
   const bundle = await getEventBundle(eventId);
   return { title: bundle ? `${bundle.event.title} · My Events` : "My Events" };
 }
@@ -31,14 +31,10 @@ export const dynamic = "force-dynamic";
 
 export default async function EventWorkspacePage({ params, searchParams }: Props) {
   const { eventId } = await params;
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect(`/login?next=/my-events`);
-
-  const profile = await getMyProfile();
-  if (!profile?.is_approved) return <PwPendingState contactFallback />;
+  const session = await getPlanningSession();
+  if (!session.ok && session.reason === "auth") redirect("/login?next=/my-events");
+  if (!session.ok) return <PeBetaLimited />;
+  const arabic = prefersArabic((await headers()).get("accept-language"));
 
   const bundle = await getEventBundle(eventId);
   if (!bundle) notFound();
@@ -46,5 +42,5 @@ export default async function EventWorkspacePage({ params, searchParams }: Props
   const [{ view }, ai] = await Promise.all([searchParams, getAiAvailability()]);
   const initialView = view === "plan" || view === "tasks" ? view : "chat";
 
-  return <PeWorkspace initial={bundle} ai={ai} initialView={initialView} />;
+  return <PeWorkspace arabic={arabic} initial={bundle} ai={ai} initialView={initialView} />;
 }

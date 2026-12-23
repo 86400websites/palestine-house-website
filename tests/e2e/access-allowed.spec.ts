@@ -46,7 +46,7 @@ const SHARED_ROWS: Record<string, Record<string, [string, string, string][]>> = 
     money: [["2.6", "Conduct a Monthly Check-Up", WORD]],
     "members-and-visitors": [["3.5", "Learn from the Event", WORD]],
   },
-  "/program": {
+  "/program/guides": {
     "plan-the-calendar": [["3.2", "Plan an Event", WORD]],
     "plan-an-event": [
       ["3.5", "Learn from the Event", WORD],

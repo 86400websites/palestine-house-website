@@ -9,13 +9,13 @@ const isDev = process.env.NODE_ENV === "development";
    Handlers, so connect-src/form-action stay 'self'. 'unsafe-inline' for
    scripts/styles is the Next.js baseline without a nonce pipeline; 'unsafe-eval'
    is dev-only. */
-const contentSecurityPolicy = [
+const cspWith = (connectSrc: string) => [
   "default-src 'self'",
   `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self'",
+  `connect-src ${connectSrc}`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -28,6 +28,31 @@ const contentSecurityPolicy = [
   "frame-src https://www.youtube-nocookie.com",
   "frame-ancestors 'none'",
 ].join("; ");
+
+const contentSecurityPolicy = cspWith("'self'");
+
+/* PL1 — SCOPE CHANGE, called out deliberately (docs/program-library/
+   DEPLOYMENT.md). The Program Library editor uploads films of many gigabytes
+   straight from the admin's browser to private Supabase Storage with a
+   resumable (TUS) upload, because a function body tops out near 4.5 MB. That
+   one screen therefore needs connect-src to reach the project's own Supabase
+   origin. It is added ONLY for /admin/content/program-library/* (admin-gated,
+   noindexed), not site-wide: every other page, including every member page,
+   keeps connect-src 'self'. Nothing else in the policy changes. The origin is
+   read from NEXT_PUBLIC_SUPABASE_URL at build time (a public value); without
+   a valid https value the route keeps 'self' and uploads fail closed. */
+function supabaseOrigin(): string | null {
+  try {
+    const url = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "");
+    return url.protocol === "https:" || isDev ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+const storageOrigin = supabaseOrigin();
+const libraryEditorCsp = cspWith(
+  storageOrigin ? `'self' ${storageOrigin}` : "'self'",
+);
 
 const securityHeaders = [
   { key: "Content-Security-Policy", value: contentSecurityPolicy },
@@ -75,7 +100,15 @@ const nextConfig: NextConfig = {
     formats: ["image/avif", "image/webp"],
   },
   async headers() {
-    return [{ source: "/(.*)", headers: securityHeaders }];
+    return [
+      { source: "/(.*)", headers: securityHeaders },
+      /* Must stay AFTER the global entry: when two entries set the same key
+         for a path, Next.js sends the later one. PL1, see libraryEditorCsp. */
+      {
+        source: "/admin/content/program-library/:path*",
+        headers: [{ key: "Content-Security-Policy", value: libraryEditorCsp }],
+      },
+    ];
   },
   /* PP5 cutover. The legacy workspace routes were deleted this sprint; they had
      already lost every entry point at PP2 (D-PP-d), but each still resolved by

@@ -1,4 +1,5 @@
 import "server-only";
+import { betaPolicy } from "@/lib/planning/beta";
 import { createClient } from "@supabase/supabase-js";
 
 /* Server-role Supabase client — Darb AI phase (migration 0036).
@@ -10,12 +11,13 @@ import { createClient } from "@supabase/supabase-js";
    approval, consent and quota against it.
 
    Never use this client for reads or for any other write: everything else
-   runs on the partner's own session under RLS. SUPABASE_SECRET_KEY is
+   runs on the partner's own session under RLS. DARB_TEST_SUPABASE_SECRET_KEY is
    server-only (no NEXT_PUBLIC_ variant, never logged, never returned).
    Returns null when the key is absent, which keeps AI off. */
 export function createServiceClient() {
+  if (!betaPolicy().ready) return null;
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SECRET_KEY;
+  const key = process.env.DARB_TEST_SUPABASE_SECRET_KEY;
   if (!url || !key) return null;
   return createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },

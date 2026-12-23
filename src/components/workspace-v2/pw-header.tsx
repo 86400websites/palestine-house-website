@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { PeBetaBadge } from "@/components/planning/pe-beta";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { Menu, X, ArrowRight } from "lucide-react";
@@ -35,7 +36,7 @@ const NAV_HREF: Record<string, string> = {
   support: "/support",
 };
 
-export function PwHeader({ plannerLabel }: { plannerLabel?: string }) {
+export function PwHeader({ plannerHref }: { plannerHref?: string }) {
   const pathname = usePathname();
   const [scrolled, setScrolled] = React.useState(false);
   const [menuOpen, setMenuOpen] = React.useState(false);
@@ -147,8 +148,8 @@ export function PwHeader({ plannerLabel }: { plannerLabel?: string }) {
           </nav>
 
           <div className="pw-header-actions">
-            {plannerLabel && <Link href="/my-events" className="pw-planner-cta">
-              <StarMark /> {plannerLabel}
+            {plannerHref && <Link href={plannerHref} className="pw-planner-cta">
+              <StarMark /> AI Event Planner <PeBetaBadge />
             </Link>}
             <Link
               href="/account"
@@ -210,8 +211,8 @@ export function PwHeader({ plannerLabel }: { plannerLabel?: string }) {
             );
           })}
         </nav>
-        {plannerLabel && <Link href="/my-events" className="pw-planner-mobile">
-          <StarMark /><span>{plannerLabel}</span><ArrowRight size={16} aria-hidden="true" />
+        {plannerHref && <Link href={plannerHref} className="pw-planner-mobile">
+          <StarMark /><span>AI Event Planner</span><PeBetaBadge /><ArrowRight size={16} aria-hidden="true" />
         </Link>}
         <Link href="/account" className="pw-mobile-panel-account">
           <span>{WORKSPACE_CHROME.account.label}</span>

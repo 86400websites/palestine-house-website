@@ -12,7 +12,7 @@
         "*-latest" alias), verified by the developer as eligible for this
         project and plan. It is never changed automatically, never upgraded,
         and there is no fallback model or provider.
-     4. SUPABASE_SECRET_KEY is present (server-only). Since migration 0036 the
+     4. DARB_TEST_SUPABASE_SECRET_KEY is present (server-only). Since migration 0036 the
         AI-turn RPCs are callable by the server role only; without the key
         there is no AI path at all.
    There is no country or location check: the assistant is offered to every
@@ -50,7 +50,7 @@ export function readAiConfig(env: Env): AiConfig {
     maxOutputTokens: intFrom(env.GEMINI_MAX_OUTPUT_TOKENS, 2048, 256, 4096),
     // Per-user and project-wide limits live in the database policy
     // (planning_ai_policy, migration 0036) — never in request arguments.
-    serverKeyPresent: Boolean(env.SUPABASE_SECRET_KEY?.trim()),
+    serverKeyPresent: Boolean(env.DARB_TEST_SUPABASE_SECRET_KEY?.trim()),
     requestTimeoutMs: intFrom(env.PLANNING_AI_TIMEOUT_MS, 55000, 10000, 58000),
     firstTokenTimeoutMs: intFrom(env.PLANNING_AI_FIRST_TOKEN_TIMEOUT_MS, 20000, 5000, 30000),
   };
