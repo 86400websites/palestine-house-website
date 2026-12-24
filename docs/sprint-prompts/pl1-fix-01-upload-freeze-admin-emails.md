@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Date merged** | — (built 2026-12-24; review round 1 answered, ready for round 2, then the owner merges) |
+| **Date merged** | — (built and approved 2026-12-24; the owner merges) |
 | **Branch / PR** | `claude/pl1-fix-01-upload-and-admin-emails` (from `main` = `824cbd7`) / [#122](https://github.com/86400websites/palestine-house-website/pull/122) |
-| **Review** | [`code-reviews/pl1-fix-01-upload-freeze-admin-emails.md`](../code-reviews/pl1-fix-01-upload-freeze-admin-emails.md): required (D-SYS-1), because the diff adds a second reader of the Supabase secret key. Round 1 (Codex, 2026-12-24): REQUEST CHANGES, two Blocking findings, both real, both fixed |
+| **Review** | [`code-reviews/pl1-fix-01-upload-freeze-admin-emails.md`](../code-reviews/pl1-fix-01-upload-freeze-admin-emails.md): required (D-SYS-1), because the diff adds a second reader of the Supabase secret key. Round 1 (Codex, 2026-12-24): REQUEST CHANGES, two Blocking findings, both real, both fixed. **Round 2: APPROVE, no findings**, over `824cbd7..dd37b41` |
 | **Goal** | Uploads in the Program Library editor finish and save, or say what went wrong and let the admin try again. Every approved admin gets a copy of the site's application and contact emails, with the business inbox unchanged. |
 
 No migration, no RLS change, no new dependency, no new environment variable. Production stays on `0043`; the next migration is still `0044`.
@@ -98,7 +98,8 @@ The owner also asked, in the same message, for all admins to receive the website
 
 ## Checks & results
 
-- **On the Preview of `ca9ae1a`** (the last commit that changes the app or the tests): **J15, J12 and the eight PL-021 tests pass at the first attempt**, 2026-12-24. The full suite (201 tests, every group) is run on the same Preview while round 2 is under way; its result goes into the review brief and the pull request, which are written after the reviewed head. The last full run before round 1's fixes, on `15687b2`, was 193 of 193 at the first attempt.
+- **Full suite, every group, on the Preview of `ca9ae1a`** (the last commit that changes the app or the tests), 2026-12-24, one worker: **201 of 201 passed, no retries** (sign-in 3, desktop 75, 320 px 75, morning 32, journeys 16). J15, J12 and PL-021 had also passed there on their own.
+- **One run was thrown away, and why:** the build side first ran the journeys before the desktop and 320 px group. The last journey (AC-010) signs the approved robot out everywhere, so that group then had no session, and it failed from its first test. `playwright.config.ts` puts the journeys last for this reason. With the robots signed in again, the whole group was run from the start; the result above is that run.
 - **The round 1 finding, proved on the code that had it:** J15 now leaves the first check unanswered and keeps it so until the retry has saved. Against the Preview of `1ec7823` it **fails**: the editor gives up at 75 seconds, the admin presses the same button, and in the next five minutes the page sends no request at all. On `ca9ae1a` the same run passes.
 - **Offline scripts** at `ca9ae1a`: `verify-program-library-upload.ts` 32 of 32 and `verify-notify-admins.ts` 24 of 24. Of the new email cases, the removed admin, the withdrawn approval, the swapped account and the failed second read all failed on the round 1 code.
 - **CI** on `ca9ae1a`: install, typecheck, lint, build and audit green. Typecheck and lint also pass locally.
@@ -121,6 +122,6 @@ The owner also asked, in the same message, for all admins to receive the website
 
 ## Follow-ups (owner)
 - **Resend, checked 2026-12-24:** the free plan (100 emails a day, 3,000 a month) is enough at today's volume. With three admins a contact message is four emails and an application is five, so about 25 messages in a day would use it up, and the public forms have no rate limit until SYS1.5 (`PROJECT-STATUS.md` §7 #1, #33).
-- FEATURE-LIST PL-019, PL-020 and FM-009: approved by the owner, 2026-12-24. **PL-021 (new) and the round 1 additions to PL-020 and FM-009 await approval.**
+- FEATURE-LIST PL-019, PL-020, PL-021 and FM-009: approved by the owner, 2026-12-24.
 - **Merge while nobody has the editor open.** A page loaded before the merge cannot start or check an upload on the new version; it says so and keeps the form, but the file has to be sent again after a reload.
 - After the merge: send one contact message, retry a real upload, and reuse or finish the two entries the failed attempts left behind. Their stuck uploads are swept when an admin next begins an upload, once they are 24 hours old.

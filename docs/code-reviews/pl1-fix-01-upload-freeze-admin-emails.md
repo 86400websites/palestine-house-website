@@ -62,7 +62,8 @@ Read [`AGENTS.md`](../../AGENTS.md) in the repo root **first**. It governs you: 
 
 ## Checks and evidence
 
-- **On the Preview of `ca9ae1a`** (the last commit that changes the app or the tests): **J15, J12 and the eight PL-021 tests pass at the first attempt**, 2026-12-24. The full suite (201 tests, every group) is run on the same Preview while round 2 is under way; its result goes into the review brief and the pull request, which are written after the reviewed head. The last full run before round 1's fixes, on `15687b2`, was 193 of 193 at the first attempt.
+- **Full suite, every group, on the Preview of `ca9ae1a`** (the last commit that changes the app or the tests), 2026-12-24, one worker: **201 of 201 passed, no retries** (sign-in 3, desktop 75, 320 px 75, morning 32, journeys 16). J15, J12 and PL-021 had also passed there on their own.
+- **One run was thrown away, and why:** the build side first ran the journeys before the desktop and 320 px group. The last journey (AC-010) signs the approved robot out everywhere, so that group then had no session, and it failed from its first test. `playwright.config.ts` puts the journeys last for this reason. With the robots signed in again, the whole group was run from the start; the result above is that run.
 - **The round 1 finding, proved on the code that had it:** J15 now leaves the first check unanswered and keeps it so until the retry has saved. Against the Preview of `1ec7823` it **fails**: the editor gives up at 75 seconds, the admin presses the same button, and in the next five minutes the page sends no request at all. On `ca9ae1a` the same run passes.
 - **Offline scripts** at `ca9ae1a`: `verify-program-library-upload.ts` 32 of 32 and `verify-notify-admins.ts` 24 of 24. Of the new email cases, the removed admin, the withdrawn approval, the swapped account and the failed second read all failed on the round 1 code.
 - **CI** on `ca9ae1a`: install, typecheck, lint, build and audit green. Typecheck and lint also pass locally.
@@ -103,8 +104,8 @@ If there is nothing to report, say **No findings** and list the gating, secret, 
 
 ## After the review
 
-- [ ] Append the returned record below, each round with its own range.
-- [ ] Blocking findings are fixed on this branch; Should-fix items fixed or explicitly deferred (owner, reason, residual risk) into `PROJECT-STATUS.md` §7.
+- [x] Append the returned record below, each round with its own range.
+- [x] Blocking findings are fixed on this branch; Should-fix items fixed or explicitly deferred (owner, reason, residual risk) into `PROJECT-STATUS.md` §7.
 - [ ] Any substantive change after the reviewed head invalidates the approval: re-review the new head. The one exemption is a commit that only appends a review record.
 - [ ] The owner merges. Then: one contact message on the live site, and one real upload.
 
@@ -269,3 +270,304 @@ The original upload freeze is convincingly resolved, and the file-validation and
 **From the residual risks.** Raw exception messages are no longer logged by the notification handler: only our own fixed sentences, or the error's kind. Line breaks in the public subject field are unchanged from before this sprint. The rest stand as recorded (§7 #1, #32 to #34).
 
 **The build side's own check of these fixes** (two readers, then a verifier) found no fault in the app and two in the proof, both fixed in `ca9ae1a`: the first version of the J15 step let the lost check go before the retry, so it also passed on the old code, and the log check in the email script never reached the handler it was about.
+
+## Round 2 — Codex · 2026-12-24 · APPROVE
+
+- **PR #122:** Fix the Program Library upload freeze and email admins
+- **Reviewer:** Codex
+- **Date:** 2026-12-24
+
+**Confirmed range**
+
+- Merge base — 824cbd72a53cb3b1e73223670f208f8b8078751f
+- Reviewed head — dd37b41649507ca646b4c5a0a825edf1f6ca4123
+- Previous reviewed head — bb30eedfca8f65df5ced4600fc863e9c12faf7a8
+- Branch — claude/pl1-fix-01-upload-and-admin-emails
+
+All three commits resolve. The merge base is correct. The requested branch was fetched, checked out and updated using fast-forward only.
+
+**Scope match**
+
+PASS. All 34 changed files match the expected paths in the round 2 brief.
+
+The subsequent commit, 4e15cef, changes only the review brief. It is excluded from the reviewed range.
+
+No migration, dependency change, environment file, CSP change or deployment configuration change appears in the diff.
+
+**Files and context inspected**
+
+- Root AGENTS.md in full, updated review brief, round 1 record and build-side response.
+- Sprint record, Program Library README and deployment documentation.
+- PROJECT-STATUS.md §§1, 5 and 7 as specified, SECURITY-CHECKLIST.md §§4, 8 and 15, and ENV-VARS-SAFETY.md.
+- All changed application code, ESLint configuration, verification scripts, browser-test changes and fixtures.
+- Supporting session checks, upload validation, privileged operations and existing database and Storage protections through 0043.
+- Installed Next.js request handling, Server Action queue, fetch behaviour and relevant Supabase client behaviour.
+
+Supporting files outside the diff were inspected solely to establish the behaviour of the reviewed changes.
+
+**Commands and evidence**
+
+| Check | Result |
+|---|---|
+| Git fetch, checkout and fast-forward pull | PASS |
+| Commit resolution and merge-base verification | PASS |
+| Changed-file comparison | 34/34 match |
+| git diff --check | PASS |
+| verify-program-library-upload.ts | 32/32 PASS |
+| verify-notify-admins.ts | 24/24 PASS |
+| Secret-key reader search | PASS — exactly two permitted application modules |
+| Existing local client bundle secret-marker scan | PASS — no matches |
+| GitHub CI at ca9ae1a | Confirmed successful |
+| Vercel deployment status at ca9ae1a | Confirmed successful |
+| J15, J12 and eight PL-021 tests | Reported passing at first attempt on the relevant Preview |
+| Full 201-test Preview suite | Still recorded as running at review time |
+
+GitHub CI confirms successful secret scanning, installation, typechecking, linting, building and dependency auditing at ca9ae1a.
+
+I verified that every change between ca9ae1a and the reviewed head is documentation only. GitHub returned no separate workflow or deployment result for the exact pinned head.
+
+Both permitted offline scripts were executed using the existing local tsx executable. No installation was required.
+
+The browser suite was not run. No repository files were edited, staged or committed. No migrations were executed or environment files opened.
+
+### Round 1 findings — disposition
+
+#### Finding 1 — A former admin can receive a private notification
+
+| Field | Assessment |
+|---|---|
+| Original severity | High |
+| Original merge call | Blocking |
+| Round 2 disposition | CLOSED |
+| Location | src/lib/resend/notify-admins.ts:46–115 |
+| Confidence | High |
+
+**Verification**
+
+The implementation now performs the following sequence.
+
+1. Reads the admin roster.
+2. Selects approved accounts from that roster.
+3. Resolves their account addresses.
+4. Reads membership and approval again in parallel.
+5. Retains only accounts present in both final results.
+6. Removes duplicate destinations and the business inbox.
+7. Dispatches separate messages in Production.
+
+Both final database reads explicitly throw on failure. The enclosing Promise.all() must complete successfully before recipients are returned to the sending function.
+
+An unsuccessful final read therefore prevents dispatch. The outer notification handler catches the failure without changing the visitor's response.
+
+**Regression evidence**
+
+The offline script passed all five additional notification checks.
+
+- Admin removed during lookup.
+- Approval withdrawn during lookup.
+- Pending admin removed and subsequently approved as an ordinary partner.
+- Failure of the final eligibility check.
+- An exception containing an address must not reproduce that address in the log.
+
+**Remaining window**
+
+The final membership and approval queries are concurrent, independent reads. They do not constitute a single transactional snapshot. A revocation after one query has answered can still race the other query or the subsequent dispatch.
+
+For the current roster size, the implementation performs both checks immediately before a single batch submission. This satisfies the no-migration remediation offered in round 1.
+
+The remaining timing window is acceptable for this sprint. It is documented under residual risks below.
+
+Merge call — Closed.
+
+#### Finding 2 — A timed-out upload action can prevent every subsequent retry
+
+| Field | Assessment |
+|---|---|
+| Original severity | High |
+| Original merge call | Blocking |
+| Round 2 disposition | CLOSED |
+| Location | src/app/api/program-library/upload/route.ts:32–66, src/lib/program-library/upload-api.ts:26–50, src/components/program-library/pl-editor.tsx:369–435, 555–557 |
+| Confidence | High |
+
+**Verification**
+
+The editor now makes all five upload-related operations through independent HTTP requests.
+
+| Operation | Transport | Browser deadline |
+|---|---|---|
+| Begin | POST | 75 seconds |
+| Renew | POST | 30 seconds |
+| Finish | POST | 75 seconds |
+| Cancel | POST | 75 seconds |
+| Remaining | POST | 75 seconds |
+
+Each request receives its own AbortController. The deadline remains active while the response body is being consumed.
+
+The editor imports the five server functions through an erased type-only import in upload-api.ts. The editor's remaining direct Server Action is saveEntryAction, consistent with the documented exception.
+
+An abandoned verification request can therefore no longer occupy the Next.js Server Action queue and prevent a later upload attempt from starting.
+
+**Regression evidence**
+
+All six additional offline upload checks passed.
+
+- A second request completes while the first remains unanswered.
+- A silent request expires.
+- A partially received response expires.
+- Both abandoned requests are actually cancelled.
+- The same operation succeeds on retry.
+- An outright refusal produces an error.
+
+J15 now retains the unanswered interception until the retry has saved. The recorded failure on the round 1 Preview and subsequent pass on ca9ae1a provide relevant regression evidence.
+
+Merge call — Closed.
+
+### New findings
+
+**No findings.**
+
+No new serious correctness, authorization, data-safety, secret-handling or deployment defect was established in the reviewed range.
+
+### New upload endpoint — security assessment
+
+POST /api/program-library/upload
+
+| Check | Assessment |
+|---|---|
+| Authentication | PASS — the operation functions establish the caller's session server-side. |
+| Approval and admin membership | PASS — all five operations invoke adminGuard() before protected access. |
+| Database authorization | PASS — the underlying database functions independently enforce admin eligibility. |
+| Origin validation | PASS for the deployed host-based protection. Missing, invalid and foreign-host origins are rejected. |
+| Operation selection | PASS — explicit five-operation allowlist using Object.hasOwn(). |
+| Input validation | PASS — each operation retains its existing Zod schema. |
+| Unexpected operations | PASS — inherited properties, arbitrary names and non-string operations are refused. |
+| Caching | PASS — POST, force-dynamic handling, client no-store requests and private no-store responses. |
+| Error handling | PASS — exceptions produce a generic refusal without upstream details. |
+| Privileged access | PASS — the endpoint introduces no additional secret-key reader. |
+| Execution limit | PASS — the route declares maxDuration = 60. |
+
+The origin comparison follows Next.js's host-based Server Action protection and additionally rejects a missing Origin. It compares hosts without independently comparing schemes. No practical authorization bypass was established under the existing HTTPS deployment and session controls.
+
+The endpoint does not expose general entry saving, publishing, arbitrary RPC execution or unrestricted Storage operations.
+
+**Overlapping requests**
+
+I traced the newly possible overlap between preparation, verification, cancellation and retry.
+
+- Each new reservation has an independent identifier and object identity.
+- A cancellation targets its particular reservation.
+- Acceptance requires the original sealed object and its recorded version.
+- A cancelled reservation cannot subsequently be accepted.
+- Registration requires a verified reservation and occurs inside the entry-save transaction.
+- A cancellation that arrives after registration cannot recover the consumed reservation for deletion.
+- Existing database and Storage protections independently prevent deletion or replacement of registered objects.
+
+I found no path introduced by the new transport that permits a late verification or cancellation to replace a published file, register a refused upload or create an additional entry.
+
+### Whole-range verification
+
+**Notifications and secret isolation**
+
+**PASS.**
+
+- The secret key remains confined to the two permitted server-only modules.
+- The new reader accepts notification content without accepting a recipient or account identifier.
+- The ESLint restrictions retain the existing privileged-module boundary.
+- Application and contact notifications preserve the existing business inbox destination, subject, body, reply-to and failure behaviour.
+- Admin copies are scheduled through after() and cannot directly change the form response.
+- Dispatch requires an explicit Production environment match.
+- Each message has one destination.
+- Unexpected exception messages are no longer logged by the notification handler.
+- Public input remains structured data passed to the provider. No demonstrated header injection or recipient substitution was established.
+
+**Bounded verification and file validation**
+
+**PASS.**
+
+src/lib/program-library/head-bytes.ts:15–56 uses an explicit abort signal, a deadline covering request and body consumption, and cleanup that does not await stream cancellation.
+
+The offline control reproduced the original freeze. The replacement passed tests covering silent servers, incomplete bodies, ignored range requests, short responses and files above the original failure threshold.
+
+The existing file-signature predicates are unchanged. A shorter matching prefix cannot invalidate a successful match that the longer prefix would otherwise have rejected under those predicates.
+
+The existing image formats and cover-size limit remain unchanged.
+
+**Seal → check → accept**
+
+**PASS.**
+
+Verified in admin-actions.ts:420–480, privileged.ts:185–218 and the supporting database definitions.
+
+1. The caller's session and approved-admin status are established.
+2. The reservation supplies the authoritative object identity, role and extension.
+3. The server seals the expected object and size.
+4. The server reads and checks its bytes.
+5. An unreadable or mismatched file fails before acceptance.
+6. Acceptance rechecks object identity and version.
+7. The subsequent atomic save registers the accepted upload.
+
+The privileged module's behavioural implementation is unchanged. No permission, validation or attestation weakening was found.
+
+**Resumable uploader**
+
+**PASS.**
+
+- Individual unanswered requests are bounded.
+- Progress refreshes the inactivity deadline.
+- A stalled request is rejected and aborted independently.
+- Recovery queries Storage for the retained offset.
+- Progress between interrupted requests restores the retry allowance.
+- The extended outage allowance applies only to sufficiently large, partially stored files.
+- Token renewal remains bounded.
+- A slow transfer making progress has no short whole-file timeout.
+
+The offline outage simulations confirmed recovery for an interrupted large transfer and eventual failure for a persistent outage. Photos do not inherit the extended allowance.
+
+**Editor and published entries**
+
+**PASS.**
+
+- Progress remains below 100% pending server acceptance.
+- Preparation, transfer, retry, verification and saving states are distinguished.
+- Failed upload attempts release the busy state and retain pending files and form values.
+- An already-created draft retains its identifier across upload retries.
+- Previously accepted staged files can be reused.
+- Failed replacement verification does not commit changes to the published entry.
+- Registration, removals, fields and publication status remain part of one save transaction.
+
+**Build, deployment and Preview**
+
+PASS for the reviewed code and available evidence.
+
+The three admin pages retain their own approval and admin checks before rendering. The editor layout and new upload route both declare a 60-second execution limit.
+
+The bounded byte-read attempts consume at most 26 seconds including their scheduled retry delays, excluding surrounding service calls. File transfer itself remains direct to Storage.
+
+The existing local build manifest confirms the three admin-page limits. That local artifact predates the new upload route, so the endpoint's limit was verified from source rather than from that artifact.
+
+The last application-and-test commit has successful CI and Vercel statuses. The relevant targeted Preview tests are recorded as passing. The full 201-test result remains outstanding.
+
+**Residual risks**
+
+| Risk | Assessment |
+|---|---|
+| Admin revocation during final dispatch | Accepted residual. The parallel final reads are separate snapshots. A slow or retried query can extend the interval, and a notification already dispatched cannot be recalled. A future roster exceeding one batch would warrant revalidation per batch. |
+| Entry saving — §7 #34 | Draft creation and final saving retain their documented browser-side timeout limitation. The five upload operations and lost-answer check are now independently bounded. |
+| Storage cleanup — §7 #32 | Lost preparation responses or failed cleanup can leave temporary reservations or unreferenced objects until the existing stale-upload sweep. |
+| Public-write protection — §7 #1 and #33 | Existing abuse-control deferral remains. Admin copies increase consumption of the email allowance. |
+| Upload outage duration | The ten-minute allowance governs retry eligibility. An already-started request can extend actual elapsed time beyond ten minutes. Recovery remains bounded. |
+| Deployment transition | Editors opened before deployment may require a reload and a repeated upload. The documented deployment precaution remains appropriate. |
+| Production verification | Actual admin inbox delivery and a real production upload remain unverified. |
+| Release evidence | The complete 201-test Preview result and the outstanding owner acceptance items should be recorded before release. |
+
+### Merge recommendation
+
+Approve the reviewed code. Both round 1 Blocking findings are closed. No new Blocking or Should-fix finding was established.
+
+The outstanding full-suite result and owner acceptance remain release-process checks.
+
+> **Verdict: APPROVE — Both round 1 blockers are resolved, and the reviewed changes preserve authorization, upload attestation and atomic publication.**
+> Reviewed range: 824cbd72a53cb3b1e73223670f208f8b8078751f..dd37b41649507ca646b4c5a0a825edf1f6ca4123 · Reviewed by Codex on 2026-12-24.
+
+### Build side's note on round 2 · 2026-12-24
+
+**Approved, no findings.** Nothing in the app, the scripts or the tests has changed since the reviewed head; later commits change records only. The two release items Codex left open are closed: the full suite is under *Checks and evidence* above, and the owner approved FEATURE-LIST PL-021 with this round's additions to PL-020 and FM-009 the same day. The admin copies in a real inbox and a real upload on production are checked after the merge.
