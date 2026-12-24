@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Date merged** | — (built 2026-12-24; ready for the independent review, then the owner merges) |
+| **Date merged** | — (built 2026-12-24; review round 1 answered, ready for round 2, then the owner merges) |
 | **Branch / PR** | `claude/pl1-fix-01-upload-and-admin-emails` (from `main` = `824cbd7`) / [#122](https://github.com/86400websites/palestine-house-website/pull/122) |
-| **Review** | [`code-reviews/pl1-fix-01-upload-freeze-admin-emails.md`](../code-reviews/pl1-fix-01-upload-freeze-admin-emails.md): required (D-SYS-1), because the diff adds a second reader of the Supabase secret key |
+| **Review** | [`code-reviews/pl1-fix-01-upload-freeze-admin-emails.md`](../code-reviews/pl1-fix-01-upload-freeze-admin-emails.md): required (D-SYS-1), because the diff adds a second reader of the Supabase secret key. Round 1 (Codex, 2026-12-24): REQUEST CHANGES, two Blocking findings, both real, both fixed |
 | **Goal** | Uploads in the Program Library editor finish and save, or say what went wrong and let the admin try again. Every approved admin gets a copy of the site's application and contact emails, with the business inbox unchanged. |
 
 No migration, no RLS change, no new dependency, no new environment variable. Production stays on `0043`; the next migration is still `0044`.
@@ -26,15 +26,17 @@ The brief's second path was real too: the uploader's `XMLHttpRequest` had no tim
 - `src/lib/program-library/admin-actions.ts`: uses it, 8 seconds an attempt, three attempts. A file whose bytes could not be read now says "We could not check that file. Your details are still here. Please try again." The type check and the seal → check → accept order are unchanged.
 - `src/lib/program-library/tus-upload.ts`: each request gives up after 60 quiet seconds (30 to 60 for a reply, 300 for the last one of a file over 100 MB), then asks Storage how much it has and continues from there. It stops after three stalls in a row with no progress, except that a file over 100 MB with some of it stored keeps trying for up to ten minutes, because a retry starts from the first byte. The whole upload has no time limit.
 - `src/components/program-library/pl-editor.tsx` + `src/styles/program-library.css`: Preparing upload… → Uploading… X% → Verifying image… (or file…) → Saving…, announced to screen readers and also shown by the buttons, on phones too. The percentage stops at 99 until the server accepts the file. A failure gives the buttons back and keeps the form.
-- `src/app/admin/content/program-library/layout.tsx`: `maxDuration = 60`, so a hung action is ended.
+- `src/app/api/program-library/upload/route.ts` and `src/lib/program-library/upload-api.ts` (new, review round 1): the editor's calls around an upload (begin, renew, finish, cancel, remaining) are plain requests, each cancelled after 75 seconds (30 for a renewal). As server actions they queued one behind another and none could be cancelled, so a check that never answered also held the retry. The functions and their approved-admin gate are the same ones; the route accepts this site's own pages only. Saving the entry is still a server action.
+- `src/app/admin/content/program-library/layout.tsx`: `maxDuration = 60`, so a hung save is ended; the new route has the same limit.
 
 **The emails**
-- `src/lib/resend/notify-admins.ts` (new): one separate email per approved admin, sent after the response, in Production only. The list is the Admins page. The secret key is used for one read, the admins' addresses (**D-PL1F-a**).
+- `src/lib/resend/notify-admins.ts` (new): one separate email per approved admin, sent after the response, in Production only. The list is the Admins page. The secret key is used for one question, the approved admins' addresses (**D-PL1F-a**). Who is an approved admin is asked again as the last read before sending (review round 1), so someone removed meanwhile gets no copy; if that cannot be answered, no copy goes out.
 - `src/app/api/resend/contact/route.ts`, `src/lib/auth/actions.ts`: the business email is the same as before; the copies follow it.
 - `eslint.config.mjs`: names the second permitted reader of the key.
 
 **Tests**
 - `scripts/verify-program-library-upload.ts` and `scripts/verify-notify-admins.ts` (new): offline, in seconds.
+- `tests/e2e/program-library.spec.ts`, `tests/e2e/helpers/upload-route.ts` (new) and J12: PL-021, who may use the new endpoint.
 - `tests/e2e/journeys.spec.ts` J15 and J16, `tests/e2e/helpers/realistic-files.ts` (new): PL-019 and PL-020, on TEST with files of real size.
 
 ## Prompt used
@@ -87,7 +89,7 @@ The owner also asked, in the same message, for all admins to receive the website
 |---|---|
 | Portrait, landscape, square, wide; over 1 KB; one near the limit | J15: JPG 1200×1800, WebP 1800×1200, JPG 1000×1000, PNG 3240×810 at 7.8 to 8 MB. Each is fetched as a member and compared byte for byte, at its own proportions |
 | Stalled final PATCH | J15 drops the answer to the last chunk of the big photo: the wait is said, Storage is asked for its offset, and no chunk is sent twice. The offline script covers the stall limits |
-| Delayed or failed verification | J15 breaks the check request twice, before a first save and on a live entry: a plain message, the form kept, the live cover untouched, and the same click then finishes. The offline script covers a delayed one |
+| Delayed or failed verification | J15 loses the check twice: before a first save it is never answered at all, and on a live entry the connection drops. Each time: a plain message, the form kept, the live cover untouched, and the same click then finishes. The offline script covers a delayed one |
 | Interrupted connection | The offline script: dropped requests, resume from the confirmed offset, and a five-minute outage in the middle of a film |
 | New and replacement; draft and published | J15: a draft with a cover and a PDF (on 2026-12-24 a brand-new entry whose first check failed on purpose, and TEST holds that one entry); published as it stands, replaced three times while live, back to draft |
 | Invalid image | J15: a text file named `.png` is refused, and members keep the photo they had |
@@ -96,25 +98,29 @@ The owner also asked, in the same message, for all admins to receive the website
 
 ## Checks & results
 
-- **Full suite, every group, on the Preview of `15687b2`** (app code as at `3c5b680`): **193 tests · 193 passed at the first attempt · 0 retries · 0 failed**, 2026-12-24. Run group by group with one worker: sign-in 3 · desktop and 320 px 142 (34.7 min) · morning 32 (2.4 min) · journeys 16 (20.5 min), J15 and J16 among them. An earlier full run on `e376079`, before the outage rule, was also 193 of 193.
-- **J15 on a brand-new entry:** its first run on the same Preview created its robot entry, failed the first check on purpose and finished on the retry, with one entry in TEST afterwards. Later runs reuse that entry.
-- **Offline scripts** at `15687b2`: `verify-program-library-upload.ts` 26 of 26 and `verify-notify-admins.ts` 19 of 19.
-- **CI** on `15687b2`: install, typecheck, lint, build and audit green. Typecheck and lint also pass locally. A local `pnpm run build` passed earlier on the branch and was not repeated; CI and Vercel built the final code.
-- **TEST after the run** (read-only): four robot entries, all drafts; no files, no uploads, no stored objects.
+- **On the Preview of `ca9ae1a`** (the last commit that changes the app or the tests): **J15, J12 and the eight PL-021 tests pass at the first attempt**, 2026-12-24. The full suite (201 tests, every group) is run on the same Preview while round 2 is under way; its result goes into the review brief and the pull request, which are written after the reviewed head. The last full run before round 1's fixes, on `15687b2`, was 193 of 193 at the first attempt.
+- **The round 1 finding, proved on the code that had it:** J15 now leaves the first check unanswered and keeps it so until the retry has saved. Against the Preview of `1ec7823` it **fails**: the editor gives up at 75 seconds, the admin presses the same button, and in the next five minutes the page sends no request at all. On `ca9ae1a` the same run passes.
+- **Offline scripts** at `ca9ae1a`: `verify-program-library-upload.ts` 32 of 32 and `verify-notify-admins.ts` 24 of 24. Of the new email cases, the removed admin, the withdrawn approval, the swapped account and the failed second read all failed on the round 1 code.
+- **CI** on `ca9ae1a`: install, typecheck, lint, build and audit green. Typecheck and lint also pass locally.
+- **TEST after the run** (read-only): four robot entries, all drafts; no files, no uploads, no stored objects. The upload that the failing run on the old code left behind was marked as over 24 hours old, and the editor's own sweep removed it and its file at the next upload.
 
 ## Deviations & learnings
 - **Test files must be of realistic size.** A 70-byte image is a valid PNG and proved nothing about the read that failed at 1,024 bytes.
 - **Any server `fetch` whose body is not read to the end needs an abort signal** while Next splits responses.
 - **The build side read the diff three times before asking for this review.** The first read raised six points: three fixed (slow links that make progress no longer run out of attempts, the progress line shows on phones, only `VERCEL_ENV = production` may email admins), one refuted, one a repeat, one left as it is (below). The second found that a two-minute silence would end a long film upload, which is fixed, and that these docs claimed more than J15 and the email script proved, so both now test it. The third, over those fixes, corrected two sentences in these docs.
+- **Codex found what those three reads missed (round 1).** Next.js runs a page's server actions one at a time, and a caller can stop waiting for one but never cancel it. Our time limit gave the buttons back while the unanswered call still held the queue. Anything that must be able to give up has to be a request it can cancel.
+- **A new regression test has to be seen failing on the old code.** The first version of that J15 step passed there: taking a Playwright route handler away releases the request it was holding, and the late answer freed the queue. Running it against the old Preview showed that, a fresh reviewer found the same by reading, and the handler now stays until the retry has saved.
 - Images needed no code change: sizes and shapes were never restricted, the cards already crop the view without stretching the picture, and a cover that fails to load already falls back to its collection's picture.
 
 ## Not proven, and left as it is
 - **The admin copies have not been seen in an inbox.** They are sent in Production only, by design. The offline script runs both forms and proves who would be emailed and what they would get. After launch, one contact message settles that path, and the next real application settles the other.
 - **No admin has uploaded on production with this code yet.** The owner's next real upload is that check.
-- **J15 and J16 were not run against the old code.** The script's control and production's logs show the old failure.
+- **The original freeze was not run through J15 on `main`'s code.** The script's control and production's logs show that failure.
+- **An admin removed in the instant between the last check and Resend taking the emails still gets that one copy.** Closing it needs a migration and would still leave Resend's own delivery time. An email already sent cannot be called back either way.
 - **Saving the entry has no limit in the browser, only the server's 60 seconds.** That holds for the save that creates a new entry's draft before its files go up, and for the last one. Giving up sooner on the first of those could make a second entry, because the browser cannot tell whether it landed. Mostly inherited from PL1.
 
 ## Follow-ups (owner)
 - **Resend, checked 2026-12-24:** the free plan (100 emails a day, 3,000 a month) is enough at today's volume. With three admins a contact message is four emails and an application is five, so about 25 messages in a day would use it up, and the public forms have no rate limit until SYS1.5 (`PROJECT-STATUS.md` §7 #1, #33).
-- FEATURE-LIST PL-019, PL-020 and FM-009: approved by the owner, 2026-12-24.
+- FEATURE-LIST PL-019, PL-020 and FM-009: approved by the owner, 2026-12-24. **PL-021 (new) and the round 1 additions to PL-020 and FM-009 await approval.**
+- **Merge while nobody has the editor open.** A page loaded before the merge cannot start or check an upload on the new version; it says so and keeps the form, but the file has to be sent again after a reload.
 - After the merge: send one contact message, retry a real upload, and reuse or finish the two entries the failed attempts left behind. Their stuck uploads are swept when an admin next begins an upload, once they are 24 hours old.
