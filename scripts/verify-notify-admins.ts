@@ -1,25 +1,44 @@
 /**
- * scripts/verify-notify-admins.ts — who is emailed when the contact form is sent (PL1-FIX-01).
+ * scripts/verify-notify-admins.ts — who is emailed by the contact and apply forms (PL1-FIX-01).
  *
  *   pnpm exec tsx scripts/verify-notify-admins.ts
  *
- * Runs the real contact route and src/lib/resend/notify-admins.ts against a fake Supabase and
- * a fake Resend, because a Preview must never email an admin and so cannot show it. Offline:
+ * Runs the real contact route, the real apply action and src/lib/resend/notify-admins.ts
+ * against a fake Supabase and a fake Resend, because a Preview must never email an admin and so cannot show it. Offline:
  * every request is answered here, any other address is an error, and no real key is read.
  */
 
 import Module, { createRequire } from "node:module";
 
 const nodeRequire = createRequire(__filename);
-/* Next's after() needs a live request, and "server-only" refuses to load outside a server
-   build: stand-ins for just those two. The work after() was given is run and awaited here. */
+/* Next's after(), cookies and redirect need a live request, and "server-only" refuses to load
+   outside a server build: stand-ins for just those, and for the visitor's own session, which
+   signs up and saves the application. The work after() was given is run and awaited here. */
 let afterwards: Promise<unknown>[] = [];
+class Redirect extends Error {}
+const visitorSession = {
+  auth: {
+    getUser: async () => ({ data: { user: null } }),
+    signUp: async () => ({ data: { user: { id: "c0000000-0000-4000-8000-000000000001" } }, error: null }),
+  },
+  from: () => ({
+    select: () => ({ eq: () => ({ limit: async () => ({ data: [] }) }) }),
+    insert: async () => ({ error: null }),
+  }),
+};
 const STAND_INS: Record<string, unknown> = {
   "server-only": {},
   "next/server": {
     NextResponse: { json: (body: unknown, init?: ResponseInit) => Response.json(body, init) },
     after: (work: () => Promise<unknown>) => void afterwards.push(work()),
   },
+  "next/headers": { cookies: async () => ({}), headers: async () => new Headers() },
+  "next/navigation": {
+    redirect: (to: string) => {
+      throw new Redirect(to);
+    },
+  },
+  "@/lib/supabase/server": { createClient: async () => visitorSession },
 };
 const loader = Module as unknown as { _load: (id: string, ...rest: unknown[]) => unknown };
 const load = loader._load;
@@ -89,12 +108,15 @@ const BASE_ENV: Record<string, string> = {
   RESEND_TO_EMAIL: INBOX,
   VERCEL_ENV: "production",
 };
-async function submit(env: Record<string, string | undefined> = {}, fault: typeof broken = "") {
+function prepare(env: Record<string, string | undefined>, fault: typeof broken) {
   for (const [k, v] of Object.entries({ ...BASE_ENV, ...env })) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
   [single, batches, logs, afterwards, broken] = [[], [], [], [], fault];
+}
+async function submit(env: Record<string, string | undefined> = {}, fault: typeof broken = "") {
+  prepare(env, fault);
   const { POST } = nodeRequire("../src/app/api/resend/contact/route.ts") as {
     POST: (req: Request) => Promise<Response>;
   };
@@ -107,6 +129,28 @@ async function submit(env: Record<string, string | undefined> = {}, fault: typeo
   await Promise.all(afterwards);
   return { status: res.status, body: (await res.json()) as unknown };
 }
+/* Where the applicant is sent, or what the form tells them instead. */
+async function apply(env: Record<string, string | undefined> = {}, fault: typeof broken = "") {
+  prepare(env, fault);
+  const { applyAction } = nodeRequire("../src/lib/auth/actions.ts") as {
+    applyAction: (prev: unknown, form: FormData) => Promise<unknown>;
+  };
+  const form = new FormData();
+  for (const [k, v] of Object.entries(APPLICANT)) form.set(k, v);
+  const end = await applyAction({ ok: false, error: null }, form).catch((e: unknown) => {
+    if (e instanceof Redirect) return e.message;
+    throw e;
+  });
+  await Promise.all(afterwards);
+  return end;
+}
+const APPLICANT = {
+  name: "Applicant",
+  email: "applicant@example.invalid",
+  password: "not-a-real-one",
+  city: "Lisbon",
+  why: "A reason.",
+};
 
 async function main() {
   const EXPECTED = {
@@ -148,6 +192,34 @@ async function main() {
 
   r = await submit({}, "single");
   check("the inbox email fails: the visitor is told, as before, and no copy goes out", r.status === 502 && batches.length === 0, r);
+
+  /* The apply form: the inbox and the applicant as before, and the same copies. */
+  let end = await apply();
+  const toInbox = single.filter((m) => m.to === INBOX);
+  const applied = batches.flat();
+  check("an application takes the applicant to their dashboard", end === "/dashboard", end);
+  check(
+    "the inbox and the applicant get one email each, as before",
+    single.length === 2 &&
+      toInbox.length === 1 &&
+      toInbox[0].subject === "New application: Applicant — Lisbon" &&
+      toInbox[0].reply_to === APPLICANT.email &&
+      single.some((m) => m.to === APPLICANT.email),
+    single,
+  );
+  check(
+    "each approved admin gets one copy of what the inbox got, and nobody else does",
+    applied.map((m) => m.to).sort().join() === "first@admin.invalid,second@admin.invalid" &&
+      applied.every((m) => m.subject === toInbox[0].subject && m.text === toInbox[0].text && m.reply_to === APPLICANT.email),
+    applied,
+  );
+  check("no password is in any email, and no address is logged", !JSON.stringify([single, batches]).includes(APPLICANT.password) && !/\.invalid/i.test(logs.join()), logs);
+  end = await apply({ VERCEL_ENV: "preview" });
+  check("an application on a Preview emails no admin", end === "/dashboard" && batches.length === 0 && single.length === 2);
+  for (const fault of ["supabase", "batch", "single"] as const) {
+    end = await apply({}, fault);
+    check(`an application still goes through when the emails fail (${fault})`, end === "/dashboard", { end, logs });
+  }
 
   console.log(failed ? `\n${failed} check(s) FAILED` : "\nAll checks passed");
   process.exit(failed ? 1 : 0);

@@ -2034,11 +2034,13 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
   browser,
   baseURL,
 }) => {
-  /* PL1-FIX-01. J13's robot exhibition, always left a DRAFT with no file.
-     One minute of this is a real stall being waited out, and the limits are
+  /* PL1-FIX-01. Its own robot exhibition, always left a DRAFT with no file. On
+     the run that creates it, the first failed check falls between a brand-new
+     entry's draft and its files, where a careless retry would add a second. One
+     minute of this is a real stall being waited out, and the limits are
      wide because the big photo travels up once and down twice. */
   test.setTimeout(1_200_000);
-  const TITLE = "E2E Robot Exhibition";
+  const TITLE = "E2E Robot Cover Photos";
   const BASE = "/admin/content/program-library";
   const SLOW = { timeout: 60_000 };
   const SAVED = { timeout: 300_000 };
@@ -2090,6 +2092,28 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
   const curator = () => m.locator("#pl-f-creator");
   const savedAs = (kind: string) =>
     m.waitForURL(`**${BASE}?collection=exhibitions&saved=${kind}`, SAVED);
+  /* One save whose connection drops while the server checks the first file. */
+  const saveWithCheckDropped = async (save: () => Promise<void>) => {
+    let dropped = 0;
+    const dropCheck = async (route: Route) => {
+      const req = route.request();
+      if (req.method() === "POST" && (req.postData() ?? "").includes('"objectName"')) {
+        dropped += 1;
+        await route.abort();
+        return;
+      }
+      await route.continue();
+    };
+    await m.route(`**${BASE}/**`, dropCheck);
+    await save();
+    await expect(
+      m
+        .getByText("We could not check that file. Your details are still here. Please try again.")
+        .first(),
+    ).toBeVisible(SAVED);
+    await m.unroute(`**${BASE}/**`, dropCheck);
+    expect(dropped, "the check was not the request dropped").toBe(1);
+  };
   const unpublish = async () => {
     await m.getByRole("button", { name: `Unpublish · ${TITLE}` }).click();
     await m.getByRole("dialog").getByRole("button", { name: "Unpublish" }).click();
@@ -2116,17 +2140,25 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
   expect(wide.buffer.length).toBeGreaterThan(7_800_000);
   expect(wide.buffer.length).toBeLessThanOrEqual(8_000_000);
 
+  const pdf = padded("robot.pdf", "application/pdf", PDF_START, 400_000);
+  const plain = await playwrightRequest.newContext();
   let cleaned = false;
   try {
-    // A draft with a portrait photo and a real-sized PDF. Every step is named
-    // while it runs, and nothing reads 100% before the server has said yes.
+    // A draft with a portrait photo and a real-sized PDF. The first try loses
+    // the connection during the check; the same button again saves both, into
+    // one entry. Every step is named while it runs, and nothing reads 100%
+    // before the server has said yes.
     await m.locator("#pl-f-category").filter({ visible: true }).selectOption({ index: 1 });
     await curator().fill("ROBOT TEST curator");
     await m.getByLabel("Upload file", { exact: true }).check();
     await choose(COVER, portrait);
-    await choose("Exhibition file", padded("robot.pdf", "application/pdf", PDF_START, 400_000));
+    await choose("Exhibition file", pdf);
+    const saveDraft = () =>
+      m.locator(".pl-editor-actions").getByRole("button", { name: "Save draft" }).click();
+    await saveWithCheckDropped(saveDraft);
+    await expect(curator()).toHaveValue("ROBOT TEST curator");
     await said();
-    await m.locator(".pl-editor-actions").getByRole("button", { name: "Save draft" }).click();
+    await saveDraft();
     await savedAs("draft");
     const steps = await said();
     expect(steps).toEqual(
@@ -2140,7 +2172,7 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
     );
     expect(steps.some((s) => /^Uploading… \d+%$/.test(s)), "no percentage was shown").toBe(true);
     expect(steps.filter((s) => s.includes("100%")), "100% before the server said yes").toEqual([]);
-    await expect(robotRow()).toHaveCount(1);
+    await expect(robotRow(), "the retry added a second entry").toHaveCount(1);
 
     const href = await m.getByRole("link", { name: `Edit ${TITLE}` }).getAttribute("href");
     const entryId = /([0-9a-f-]{36})/.exec(href ?? "")?.[1];
@@ -2167,8 +2199,22 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
       expect(await img.evaluate((el) => getComputedStyle(el).objectFit)).toBe("cover");
     };
 
-    // Published with a wide photo just under 8 MB, and the answer to its last
-    // chunk lost: the wait is said, Storage is asked, and nothing is re-sent.
+    // Published as it stands: a member gets the portrait and the PDF whole.
+    await openEditor();
+    await submit();
+    await savedAs("published");
+    await membersSee(portrait);
+    const link = await p.request.get(`/api/program-library/file/${entryId}/exhibition`, {
+      maxRedirects: 0,
+      timeout: 60_000,
+    });
+    expect(link.status(), "the member's file route").toBe(303);
+    const got = await plain.get(link.headers()["location"] ?? "about:blank", { timeout: 120_000 });
+    expect(sha256(await got.body()), "other PDF bytes were served").toBe(sha256(pdf.buffer));
+
+    // Replaced while live by a wide photo just under 8 MB, and the answer to
+    // its last chunk lost: the wait is said, Storage is asked, and nothing is
+    // re-sent.
     await openEditor();
     await choose(COVER, wide);
     await m.evaluate(() => {
@@ -2179,7 +2225,7 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
       if (r.url().includes("/storage/v1/upload/resumable")) calls.push(r.method());
     });
     await submit();
-    await savedAs("published");
+    await savedAs("changes");
     expect(await said()).toContain("Connection interrupted. Trying again…");
     expect(calls.filter((c) => c === "PATCH"), "a chunk was sent twice").toHaveLength(2);
     expect(calls, "Storage was not asked for its offset").toContain("HEAD");
@@ -2203,25 +2249,7 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
     // The connection drops during the check: said plainly, and the same click
     // again finishes with the same file.
     await choose(COVER, landscape);
-    let dropped = 0;
-    const dropCheck = async (route: Route) => {
-      const req = route.request();
-      if (req.method() === "POST" && (req.postData() ?? "").includes('"objectName"')) {
-        dropped += 1;
-        await route.abort();
-        return;
-      }
-      await route.continue();
-    };
-    await m.route(`**${BASE}/**`, dropCheck);
-    await submit();
-    await expect(
-      m
-        .getByText("We could not check that file. Your details are still here. Please try again.")
-        .first(),
-    ).toBeVisible(SAVED);
-    await m.unroute(`**${BASE}/**`, dropCheck);
-    expect(dropped, "the check was not the request dropped").toBe(1);
+    await saveWithCheckDropped(submit);
     await expect(curator()).toHaveValue("ROBOT TEST second curator");
     expect(await coverHash(), "🔴 a failed check changed the live cover").toBe(sha256(wide.buffer));
     await submit();
@@ -2262,6 +2290,7 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
     }
     await admin.close();
     await approved.close();
+    await plain.dispose();
   }
 });
 
