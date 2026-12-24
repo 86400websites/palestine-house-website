@@ -10,10 +10,10 @@ import "@/styles/program-library.css";
    in full so the library stays approval-gated even if is_admin() were ever
    reverted: an account on the roster that is pending or declined gets a 404. */
 
-/* The editor's server actions run under this segment. Each is a few short
-   calls (files never pass through one), so one that takes a minute has hung:
-   end it, and the editor hears an error instead of waiting for minutes
-   (PL1-FIX-01). */
+/* The library's saves are server actions and run under this segment. Each is a
+   few short calls (files never pass through one), so one that takes a minute
+   has hung: end it, and the editor hears an error instead of waiting for
+   minutes (PL1-FIX-01). The calls around an upload have their own route. */
 export const maxDuration = 60;
 
 export default function ProgramLibraryAdminLayout({ children }: { children: React.ReactNode }) {

@@ -8,6 +8,8 @@
  *    at 1 KB, or this script no longer reproduces the bug and its passes mean nothing.
  * 2. The resumable uploader (tus-upload.ts) against a fake Storage that loses answers, loses
  *    bytes, goes silent and drops connections. Its clocks run 1000 times faster here.
+ * 3. The editor's calls around an upload (upload-api.ts): one that is never answered is given
+ *    up and cancelled, and holds nothing else back.
  *
  * Offline: a local server and a fake XMLHttpRequest. No credentials, no database.
  */
@@ -22,6 +24,7 @@ import {
   UploadAbortedError,
   UploadHttpError,
 } from "../src/lib/program-library/tus-upload";
+import { uploadCall } from "../src/lib/program-library/upload-api";
 
 const nodeRequire = createRequire(__filename);
 const { createDedupeFetch } = nodeRequire("next/dist/server/lib/dedupe-fetch.js") as {
@@ -288,9 +291,54 @@ async function uploader() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 3. The calls around an upload
+// ---------------------------------------------------------------------------
+async function calls() {
+  const nativeFetch = globalThis.fetch;
+  let silent = 0;
+  let closed = 0;
+  const server = http.createServer((req, res) => {
+    const parts: Buffer[] = [];
+    req.on("data", (d: Buffer) => parts.push(d));
+    req.on("end", () => {
+      const { op, input } = JSON.parse(Buffer.concat(parts).toString()) as { op: string; input: { uploadId: string } };
+      if (input.uploadId === "silent" || input.uploadId === "half") {
+        silent += 1;
+        res.on("close", () => (closed += 1));
+        if (input.uploadId === "half") res.writeHead(200, { "content-length": 50 }).write('{"ok":');
+        return;
+      }
+      if (input.uploadId === "refused") return res.writeHead(404).end("Not found");
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, op }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  globalThis.fetch = (path, init) => nativeFetch(new URL(String(path), base), init);
+  const call = (uploadId: string, ms: number) =>
+    orHung(uploadCall("finish", { uploadId, objectName: "o" }, ms).then((r) => r.ok, () => "gave up" as const), 3000);
+  try {
+    const waiting = call("silent", 600);
+    const from = performance.now();
+    check("a call goes straight through while another is unanswered", (await call("x", 2000)) === true && performance.now() - from < 500);
+    check("a call that is never answered is given up", (await waiting) === "gave up");
+    check("so is one whose answer stops half way", (await call("half", 300)) === "gave up");
+    await pause(100);
+    check("giving up cancels the request itself", silent === 2 && closed === 2, `${closed} of ${silent}`);
+    check("and the same call then works", (await call("x", 2000)) === true);
+    check("a refusal is an error, not an answer", (await call("refused", 2000)) === "gave up");
+  } finally {
+    globalThis.fetch = nativeFetch;
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
 async function main() {
   await formatCheck();
   await uploader();
+  await calls();
   console.log(failed ? `\n${failed} check(s) FAILED` : "\nAll checks passed");
   process.exit(failed ? 1 : 0);
 }

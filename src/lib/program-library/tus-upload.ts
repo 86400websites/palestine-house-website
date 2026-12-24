@@ -52,8 +52,9 @@ const MAX_STALLS = 3;
 /* How long a part-stored large file waits out an outage, from its first
    failed request. A photo never does, so it cannot hold the editor. */
 const OUTAGE_MS = 600_000;
-/* The token renewal is a server action, bounded here as well. */
-const RENEW_TIMEOUT_MS = 30_000;
+/* One token renewal: the caller cancels its request at this limit, and the wait
+   here ends with it. */
+export const RENEW_TIMEOUT_MS = 30_000;
 /* A ceiling only: the progress rule above is what stops a loop. */
 const MAX_RENEWALS = 1000;
 /* What Storage says when a token has expired or does not verify. */

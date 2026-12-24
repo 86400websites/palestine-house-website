@@ -23,15 +23,14 @@ import {
   rolesFor,
   type PlFileRole,
 } from "@/lib/program-library/files";
+import { saveEntryAction } from "@/lib/program-library/admin-actions";
 import {
-  beginUploadAction,
-  cancelUploadAction,
-  finishUploadAction,
-  remainingUploadsAction,
-  renewUploadTokenAction,
-  saveEntryAction,
-} from "@/lib/program-library/admin-actions";
-import { tusUpload, UploadAbortedError, UploadHttpError } from "@/lib/program-library/tus-upload";
+  RENEW_TIMEOUT_MS,
+  tusUpload,
+  UploadAbortedError,
+  UploadHttpError,
+} from "@/lib/program-library/tus-upload";
+import { uploadCall } from "@/lib/program-library/upload-api";
 import {
   EMPTY_VALUES,
   type PlAdminEntry,
@@ -80,19 +79,6 @@ type Upload =
   | { phase: "preparing" | "retrying" | "verifying" }
   | { phase: "uploading"; progress: number };
 
-/* How long the editor waits for the two actions around an upload. Longer than
-   the server may run them (maxDuration 60), so it only matters when the answer
-   itself is lost. */
-const ACTION_WAIT_MS = 75_000;
-
-function within<T>(work: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("no answer in time")), ms);
-  });
-  return Promise.race([work, late]).finally(() => clearTimeout(timer));
-}
-
 function uploadText(role: PlFileRole, upload: Upload): string {
   if (upload.phase === "preparing") return "Preparing upload…";
   if (upload.phase === "retrying") return "Connection interrupted. Trying again…";
@@ -123,7 +109,7 @@ function releaseStaged(store: StagedStore, roles?: PlFileRole[]) {
     const staged = store[role];
     if (!staged) continue;
     delete store[role];
-    void cancelUploadAction({ uploadId: staged.uploadId }).catch(() => undefined);
+    void uploadCall("cancel", { uploadId: staged.uploadId }).catch(() => undefined);
   }
 }
 
@@ -383,37 +369,31 @@ export function PlEditor({
   const uploadOne = async (id: string, role: PlFileRole, file: File): Promise<string | null> => {
     const show = (upload: Upload | null) => setUploads((u) => ({ ...u, [role]: upload }));
     show({ phase: "preparing" });
-    const begun = beginUploadAction({
+    /* A reservation whose answer was lost holds no bytes and blocks nothing:
+       the 24-hour claim releases it. */
+    const ticket = await uploadCall("begin", {
       entryId: id,
       role,
       fileName: file.name,
       ext: extensionOf(file.name),
       size: file.size,
-    });
-    let ticket: Awaited<typeof begun>;
-    try {
-      ticket = await within(begun, ACTION_WAIT_MS);
-    } catch (err) {
+    }).catch((err: unknown) => {
       show(null);
-      /* If the reservation is made after all, release it. */
-      void begun
-        .then((t) => (t.ok ? cancelUploadAction({ uploadId: t.uploadId }) : undefined))
-        .catch(() => undefined);
       throw err;
-    }
+    });
     if (!ticket.ok) {
       show(null);
       showError({ field: role, message: ticket.message });
       return null;
     }
     if (!aliveRef.current) {
-      void cancelUploadAction({ uploadId: ticket.uploadId }).catch(() => undefined);
+      void uploadCall("cancel", { uploadId: ticket.uploadId }).catch(() => undefined);
       return null;
     }
     const { uploadId, objectName } = ticket;
-    /* Not awaited: server actions run one at a time, so behind one that never
-       answers this would hold the editor. Releasing twice is harmless. */
-    const release = () => void cancelUploadAction({ uploadId }).catch(() => undefined);
+    /* Not awaited: nothing the editor does next depends on it, and releasing
+       twice is harmless. */
+    const release = () => void uploadCall("cancel", { uploadId }).catch(() => undefined);
     const controller = new AbortController();
     abortRef.current = controller;
     try {
@@ -422,16 +402,17 @@ export function PlEditor({
         ticket,
         signal: controller.signal,
         renewToken: async () =>
-          (await renewUploadTokenAction({ uploadId }))?.token ?? null,
+          (await uploadCall("renew", { uploadId }, RENEW_TIMEOUT_MS))?.token ?? null,
         onProgress: (sent, total) =>
           show({ phase: "uploading", progress: total ? sent / total : 0 }),
         onRetry: () => show({ phase: "retrying" }),
       });
       if (!aliveRef.current) throw new UploadAbortedError();
       show({ phase: "verifying" });
-      const done = await within(finishUploadAction({ uploadId, objectName }), ACTION_WAIT_MS).catch(
-        () => ({ ok: false as const, message: CHECK_FAILED }),
-      );
+      const done = await uploadCall("finish", { uploadId, objectName }).catch(() => ({
+        ok: false as const,
+        message: CHECK_FAILED,
+      }));
       if (!done.ok) {
         release();
         showError({ field: role, message: done.message ?? UPLOAD_FAILED });
@@ -571,7 +552,7 @@ export function PlEditor({
          carried uploads, ask whether they are still staged: the save
          registers all of them or none, so none left means it went through. */
       if (carried.length > 0) {
-        const check = await remainingUploadsAction({
+        const check = await uploadCall("remaining", {
           uploadIds: carried.map((c) => c.uploadId),
         }).catch(() => null);
         if (check?.ok && check.remaining.length === 0) {

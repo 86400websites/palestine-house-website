@@ -30,6 +30,7 @@ import {
   type Upload,
 } from "./helpers/realistic-files";
 import { ROLES, rolePassword, type RoleName } from "./helpers/roles";
+import { expectUploadRouteShut } from "./helpers/upload-route";
 
 /* The write journeys — run ONCE per full run (their own Playwright project,
    serial, desktop), never per-viewport, because several of them send a real,
@@ -1501,6 +1502,14 @@ test("PL-016 (J12): an account on the admin roster that is NOT approved gets no 
       }
     }
 
+    // Nor does the upload endpoint.
+    await expectUploadRouteShut(
+      pendingContext.request,
+      baseURL!,
+      "an unapproved admin",
+      "Something went wrong. Please try again.",
+    );
+
     // The database says no too, under the account's own session.
     const { client: ua } = await robotClient("pending");
     expect((await ua.rpc("is_admin")).data, "🔴 is_admin() said yes").toBe(false);
@@ -2092,27 +2101,31 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
   const curator = () => m.locator("#pl-f-creator");
   const savedAs = (kind: string) =>
     m.waitForURL(`**${BASE}?collection=exhibitions&saved=${kind}`, SAVED);
-  /* One save whose connection drops while the server checks the first file. */
-  const saveWithCheckDropped = async (save: () => Promise<void>) => {
-    let dropped = 0;
-    const dropCheck = async (route: Route) => {
+  /* One save whose first file check gets no answer: the connection drops, or
+     (worse) stays open and silent for ever, which the editor must give up on
+     without anything after it waiting behind it (PL1-FIX-01 review round 1,
+     finding 2). */
+  const saveWithCheckLost = async (how: "dropped" | "silent", save: () => Promise<void>) => {
+    let lost = 0;
+    const loseCheck = async (route: Route) => {
       const req = route.request();
       if (req.method() === "POST" && (req.postData() ?? "").includes('"objectName"')) {
-        dropped += 1;
-        await route.abort();
+        lost += 1;
+        if (how === "dropped") await route.abort();
         return;
       }
       await route.continue();
     };
-    await m.route(`**${BASE}/**`, dropCheck);
+    const SITE = (url: URL) => url.origin === new URL(baseURL!).origin;
+    await m.route(SITE, loseCheck);
     await save();
     await expect(
       m
         .getByText("We could not check that file. Your details are still here. Please try again.")
         .first(),
     ).toBeVisible(SAVED);
-    await m.unroute(`**${BASE}/**`, dropCheck);
-    expect(dropped, "the check was not the request dropped").toBe(1);
+    await m.unroute(SITE, loseCheck);
+    expect(lost, "the check was not the request lost").toBe(1);
   };
   const unpublish = async () => {
     await m.getByRole("button", { name: `Unpublish · ${TITLE}` }).click();
@@ -2144,9 +2157,9 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
   const plain = await playwrightRequest.newContext();
   let cleaned = false;
   try {
-    // A draft with a portrait photo and a real-sized PDF. The first try loses
-    // the connection during the check; the same button again saves both, into
-    // one entry. Every step is named while it runs, and nothing reads 100%
+    // A draft with a portrait photo and a real-sized PDF. On the first try the
+    // check is never answered; the same button again saves both, into one
+    // entry, while that first request is still open at the other end. Every step is named while it runs, and nothing reads 100%
     // before the server has said yes.
     await m.locator("#pl-f-category").filter({ visible: true }).selectOption({ index: 1 });
     await curator().fill("ROBOT TEST curator");
@@ -2155,7 +2168,7 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
     await choose("Exhibition file", pdf);
     const saveDraft = () =>
       m.locator(".pl-editor-actions").getByRole("button", { name: "Save draft" }).click();
-    await saveWithCheckDropped(saveDraft);
+    await saveWithCheckLost("silent", saveDraft);
     await expect(curator()).toHaveValue("ROBOT TEST curator");
     await said();
     await saveDraft();
@@ -2249,7 +2262,7 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
     // The connection drops during the check: said plainly, and the same click
     // again finishes with the same file.
     await choose(COVER, landscape);
-    await saveWithCheckDropped(submit);
+    await saveWithCheckLost("dropped", submit);
     await expect(curator()).toHaveValue("ROBOT TEST second curator");
     expect(await coverHash(), "🔴 a failed check changed the live cover").toBe(sha256(wide.buffer));
     await submit();

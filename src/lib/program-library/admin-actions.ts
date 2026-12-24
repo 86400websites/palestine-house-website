@@ -260,7 +260,8 @@ export async function setPublishedAction(
 }
 
 // ---------------------------------------------------------------------------
-// Direct-to-Storage uploads.
+// Direct-to-Storage uploads. The editor reaches these five functions through
+// POST /api/program-library/upload, not as server actions (that route says why).
 // ---------------------------------------------------------------------------
 
 const beginSchema = z.object({
@@ -395,7 +396,7 @@ export async function renewUploadTokenAction(
 const HEAD_BYTES = 1024;
 const HEAD_RETRY_MS = [0, 500, 1500];
 /* Each attempt's limit. Three attempts and their pauses stay well inside the
-   60 seconds this route's actions may run (the editor pages' maxDuration). */
+   60 seconds the upload route may run (its maxDuration). */
 const HEAD_TIMEOUT_MS = 8_000;
 
 /* The first kilobyte of the uploaded object, read back as the admin, with a
