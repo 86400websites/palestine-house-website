@@ -103,12 +103,14 @@ async function formatCheck() {
 // ---------------------------------------------------------------------------
 // 2. The resumable uploader
 // ---------------------------------------------------------------------------
-type Act = "ok" | "lost-answer" | "lost-bytes" | "part" | "drop" | "slow" | number;
+type Act = "ok" | "lost-answer" | "lost-bytes" | "part" | "drop" | "slow" | "outage" | number;
 const SPEED = 1000;
 
-function fakeStorage(size: number, patches: Act[], after: Act = "ok") {
+/* "outage": from that chunk on nothing at all is answered, for `outageMs` real milliseconds. */
+function fakeStorage(size: number, patches: Act[], after: Act = "ok", outageMs = 0) {
   const log: string[] = [];
   let stored = 0;
+  let darkUntil = 0;
   class FakeXhr {
     status = 0;
     responseText = "";
@@ -143,6 +145,7 @@ function fakeStorage(size: number, patches: Act[], after: Act = "ok") {
     }
     async send(body: Blob | null) {
       await pause(1);
+      if (performance.now() < darkUntil) return;
       if (this.method === "POST") return this.answer(201, { Location: "/storage/v1/upload/resumable/sign/x" });
       if (this.method === "HEAD") {
         log.push(`HEAD ${stored}`);
@@ -152,6 +155,10 @@ function fakeStorage(size: number, patches: Act[], after: Act = "ok") {
       log.push(`PATCH ${from}`);
       const act = patches.shift() ?? after;
       if (typeof act === "number") return this.answer(act);
+      if (act === "outage") {
+        darkUntil = performance.now() + outageMs;
+        return;
+      }
       if (act === "drop") {
         this.over = true;
         return this.onerror?.();
@@ -177,7 +184,8 @@ function fakeStorage(size: number, patches: Act[], after: Act = "ok") {
     }
   }
   (globalThis as { XMLHttpRequest?: unknown }).XMLHttpRequest = FakeXhr;
-  const file = new File([new Uint8Array(size)], "x.png");
+  /* Only its size and slices are read, so a film needs no real bytes. */
+  const file = { size, slice: (a: number, b: number) => ({ size: b - a }) } as unknown as File;
   let retries = 0;
   const run = (extra: { signal?: AbortSignal; renewToken?: () => Promise<string | null> } = {}) =>
     orHung(
@@ -201,6 +209,8 @@ async function uploader() {
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://storage.invalid";
   globalThis.setTimeout = ((fn: () => void, ms = 0) =>
     realSetTimeout(fn, ms / SPEED)) as unknown as typeof setTimeout;
+  const realNow = Date.now;
+  Date.now = () => performance.now() * SPEED;
   const SIZE = 7_900_000; /* two chunks, near the 8 MB cover limit */
   try {
     let s = fakeStorage(SIZE, []);
@@ -239,6 +249,24 @@ async function uploader() {
     s = fakeStorage(SIZE, ["slow", "slow"]);
     check("a slow upload that keeps moving is never cut off", (await s.run()) === "done" && s.retries() === 0);
 
+    /* A film: 120 MB, with 12 MB of it stored when the line goes quiet. */
+    const FILM = 120_000_000;
+    s = fakeStorage(FILM, ["ok", "ok", "outage"], "ok", 300);
+    end = await s.run();
+    check("a film waits out a five-minute outage and loses nothing", end === "done" && s.stored() === FILM && s.log.filter((l) => l === "PATCH 0").length === 1, end instanceof Error ? end.message : `${s.retries()} retries`);
+
+    s = fakeStorage(FILM, ["ok", "ok", "outage"], "ok", 60_000);
+    const from = performance.now();
+    end = await s.run();
+    const minutes = ((performance.now() - from) * SPEED) / 60_000;
+    check("a film gives up on an outage that does not end", end instanceof Error && minutes > 10 && minutes < 20, `${minutes.toFixed(1)} minutes`);
+
+    s = fakeStorage(SIZE, ["ok", "outage"], "ok", 60_000);
+    const photoFrom = performance.now();
+    end = await s.run();
+    const photoMinutes = ((performance.now() - photoFrom) * SPEED) / 60_000;
+    check("a photo does not hold the editor through one", end instanceof Error && photoMinutes < 5, `${photoMinutes.toFixed(1)} minutes`);
+
     const stop = new AbortController();
     s = fakeStorage(SIZE, [], "lost-bytes");
     realSetTimeout(() => stop.abort(), 20);
@@ -256,6 +284,7 @@ async function uploader() {
     check("a renewed token carries on", (await s.run({ renewToken: async () => "fresh" })) === "done" && s.stored() === SIZE);
   } finally {
     globalThis.setTimeout = realSetTimeout;
+    Date.now = realNow;
   }
 }
 

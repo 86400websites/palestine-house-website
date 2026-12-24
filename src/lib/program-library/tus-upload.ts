@@ -32,7 +32,9 @@
    restarts with every byte sent, then waits once more for the answer. After a
    stall the client asks Storage for its own offset and goes on from there; if
    only the answer was lost, that offset is already the whole file. Three
-   stalls in a row with nothing gained end the upload. */
+   stalls in a row with nothing gained end the upload, except that a large file
+   already part stored waits out an outage of up to ten minutes first: starting
+   a film again from its first byte costs far more than the wait. */
 
 export const CHUNK_SIZE = 6 * 1024 * 1024;
 const RETRY_DELAYS_MS = [0, 1000, 3000, 5000, 10000, 20000];
@@ -47,6 +49,9 @@ const CHUNK_REPLY_MS = 60_000;
 const LARGE_FILE = 100 * 1024 * 1024;
 const LARGE_FINAL_REPLY_MS = 300_000;
 const MAX_STALLS = 3;
+/* How long a part-stored large file waits out an outage, from its first
+   failed request. A photo never does, so it cannot hold the editor. */
+const OUTAGE_MS = 600_000;
 /* The token renewal is a server action, bounded here as well. */
 const RENEW_TIMEOUT_MS = 30_000;
 /* A ceiling only: the progress rule above is what stops a loop. */
@@ -281,6 +286,7 @@ export async function tusUpload(opts: TusOptions): Promise<void> {
   let stalls = 0;
   /* The most Storage has ever held: only beating it counts as progress. */
   let best = 0;
+  let failingSince = 0;
   let renewals = 0;
   let renewedAt = -1;
   let resync = false;
@@ -357,10 +363,14 @@ export async function tusUpload(opts: TusOptions): Promise<void> {
         throw err;
       }
       attempt += 1;
+      if (attempt === 1) failingSince = Date.now();
       if (err instanceof UploadStalledError) stalls += 1;
-      if (attempt >= RETRY_DELAYS_MS.length || stalls >= MAX_STALLS) throw err;
+      const spent = attempt >= RETRY_DELAYS_MS.length || stalls >= MAX_STALLS;
+      const waitItOut =
+        file.size > LARGE_FILE && best > 0 && Date.now() - failingSince < OUTAGE_MS;
+      if (spent && !waitItOut) throw err;
       onRetry?.();
-      await wait(RETRY_DELAYS_MS[attempt], signal);
+      await wait(RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)], signal);
     }
   }
 }
