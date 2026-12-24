@@ -3,7 +3,8 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { isFileRole, safeDownloadName } from "./files";
 
-/* THE ONE PLACE THIS APP USES THE SUPABASE SECRET KEY (PL1, D-PL1-c).
+/* THE ONE PLACE THE LIBRARY USES THE SUPABASE SECRET KEY (PL1, D-PL1-c). The
+   app's only other reader is src/lib/resend/notify-admins.ts (D-PL1F-a).
 
    The owner approved this exception to SECURITY-CHECKLIST §4 on 2026-12-21,
    to close PL1 review round 2 findings 3 and 4. Everywhere else, every read

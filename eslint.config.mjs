@@ -27,9 +27,10 @@ const eslintConfig = [
     ],
   },
   {
-    // D-PL1-c (PL1, 2026-12-21): the Supabase secret key is read by ONE
-    // module, src/lib/program-library/privileged.ts, and only the two server
-    // modules that need it may import that module.
+    // D-PL1-c (PL1, 2026-12-21): the Supabase secret key is read by
+    // src/lib/program-library/privileged.ts, and only the two server modules
+    // that need it may import that module. D-PL1F-a (2026-12-24) adds one more
+    // reader, src/lib/resend/notify-admins.ts, which hands nothing back.
     files: ["src/**/*.{ts,tsx,js,jsx,mjs}", "tests/**/*.{ts,tsx,js,mjs}", "scripts/**/*.{ts,js,mjs}"],
     ignores: ["src/lib/program-library/file-access.ts", "src/lib/program-library/admin-actions.ts"],
     rules: {
@@ -49,17 +50,17 @@ const eslintConfig = [
   },
   {
     files: ["src/**/*.{ts,tsx,js,jsx,mjs}"],
-    ignores: ["src/lib/program-library/privileged.ts"],
+    ignores: ["src/lib/program-library/privileged.ts", "src/lib/resend/notify-admins.ts"],
     rules: {
       "no-restricted-syntax": [
         "error",
         {
           selector: "MemberExpression[property.name='SUPABASE_SECRET_KEY']",
-          message: "Only src/lib/program-library/privileged.ts reads SUPABASE_SECRET_KEY (D-PL1-c).",
+          message: "Only privileged.ts (D-PL1-c) and notify-admins.ts (D-PL1F-a) read SUPABASE_SECRET_KEY.",
         },
         {
           selector: "MemberExpression[property.value='SUPABASE_SECRET_KEY']",
-          message: "Only src/lib/program-library/privileged.ts reads SUPABASE_SECRET_KEY (D-PL1-c).",
+          message: "Only privileged.ts (D-PL1-c) and notify-admins.ts (D-PL1F-a) read SUPABASE_SECRET_KEY.",
         },
       ],
     },

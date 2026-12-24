@@ -11,6 +11,7 @@ import {
   Film,
   Globe2,
   Images,
+  LoaderCircle,
   X,
 } from "lucide-react";
 import { COLLECTION_META, kindOf, type PlCollection } from "@/lib/program-library/collections";
@@ -22,15 +23,14 @@ import {
   rolesFor,
   type PlFileRole,
 } from "@/lib/program-library/files";
+import { saveEntryAction } from "@/lib/program-library/admin-actions";
 import {
-  beginUploadAction,
-  cancelUploadAction,
-  finishUploadAction,
-  remainingUploadsAction,
-  renewUploadTokenAction,
-  saveEntryAction,
-} from "@/lib/program-library/admin-actions";
-import { tusUpload, UploadAbortedError, UploadHttpError } from "@/lib/program-library/tus-upload";
+  RENEW_TIMEOUT_MS,
+  tusUpload,
+  UploadAbortedError,
+  UploadHttpError,
+} from "@/lib/program-library/tus-upload";
+import { uploadCall } from "@/lib/program-library/upload-api";
 import {
   EMPTY_VALUES,
   type PlAdminEntry,
@@ -68,10 +68,28 @@ import type { PlSavedKind } from "@/lib/program-library/saved";
 const BASE = "/admin/content/program-library";
 const GENERIC_ERROR = "Something went wrong. Please try again.";
 const UPLOAD_FAILED = "The upload did not finish. Please choose the file again.";
+const CHECK_FAILED = "We could not check that file. Your details are still here. Please try again.";
 const NEW_CATEGORY = "__new__";
 
 type Panel = "details" | "access";
-type Upload = { progress: number } | null;
+/* What one file is doing. "verifying" is the server's check, after every byte
+   has arrived: only its yes makes the upload count, so nothing reads 100%
+   before it. */
+type Upload =
+  | { phase: "preparing" | "retrying" | "verifying" }
+  | { phase: "uploading"; progress: number };
+
+function uploadText(role: PlFileRole, upload: Upload): string {
+  if (upload.phase === "preparing") return "Preparing upload…";
+  if (upload.phase === "retrying") return "Connection interrupted. Trying again…";
+  if (upload.phase === "verifying") return role === "cover" ? "Verifying image…" : "Verifying file…";
+  return "Uploading…";
+}
+
+/* 99 at most: 100 would say done, and the server has not said so yet. */
+function uploadPercent(upload: { progress: number }): number {
+  return Math.min(99, Math.floor(upload.progress * 100));
+}
 
 /* The order files go up in: the small ones first and the film or exhibition
    (often gigabytes) last, so a problem with a small file shows before the
@@ -91,7 +109,7 @@ function releaseStaged(store: StagedStore, roles?: PlFileRole[]) {
     const staged = store[role];
     if (!staged) continue;
     delete store[role];
-    void cancelUploadAction({ uploadId: staged.uploadId }).catch(() => undefined);
+    void uploadCall("cancel", { uploadId: staged.uploadId }).catch(() => undefined);
   }
 }
 
@@ -184,7 +202,7 @@ export function PlEditor({
   const [customCategory, setCustomCategory] = useState("");
   const [pending, setPending] = useState<Partial<Record<PlFileRole, File>>>({});
   const [removed, setRemoved] = useState<Set<PlFileRole>>(new Set());
-  const [uploads, setUploads] = useState<Partial<Record<PlFileRole, Upload>>>({});
+  const [uploads, setUploads] = useState<Partial<Record<PlFileRole, Upload | null>>>({});
   const [panel, setPanel] = useState<Panel>("details");
   const [extra, setExtra] = useState(false);
   const [error, setError] = useState<{ field: string | null; message: string } | null>(null);
@@ -349,45 +367,60 @@ export function PlEditor({
      the fields and draft/published in ONE transaction (PL1 review round 2,
      finding 2), so a failure part-way leaves the entry exactly as it was. */
   const uploadOne = async (id: string, role: PlFileRole, file: File): Promise<string | null> => {
-    const ticket = await beginUploadAction({
+    const show = (upload: Upload | null) => setUploads((u) => ({ ...u, [role]: upload }));
+    show({ phase: "preparing" });
+    /* A reservation whose answer was lost holds no bytes and blocks nothing:
+       the 24-hour claim releases it. */
+    const ticket = await uploadCall("begin", {
       entryId: id,
       role,
       fileName: file.name,
       ext: extensionOf(file.name),
       size: file.size,
+    }).catch((err: unknown) => {
+      show(null);
+      throw err;
     });
     if (!ticket.ok) {
+      show(null);
       showError({ field: role, message: ticket.message });
       return null;
     }
     if (!aliveRef.current) {
-      void cancelUploadAction({ uploadId: ticket.uploadId }).catch(() => undefined);
+      void uploadCall("cancel", { uploadId: ticket.uploadId }).catch(() => undefined);
       return null;
     }
+    const { uploadId, objectName } = ticket;
+    /* Not awaited: nothing the editor does next depends on it, and releasing
+       twice is harmless. */
+    const release = () => void uploadCall("cancel", { uploadId }).catch(() => undefined);
     const controller = new AbortController();
     abortRef.current = controller;
-    setUploads((u) => ({ ...u, [role]: { progress: 0 } }));
     try {
       await tusUpload({
         file,
         ticket,
         signal: controller.signal,
         renewToken: async () =>
-          (await renewUploadTokenAction({ uploadId: ticket.uploadId }))?.token ?? null,
+          (await uploadCall("renew", { uploadId }, RENEW_TIMEOUT_MS))?.token ?? null,
         onProgress: (sent, total) =>
-          setUploads((u) => ({ ...u, [role]: { progress: total ? sent / total : 0 } })),
+          show({ phase: "uploading", progress: total ? sent / total : 0 }),
+        onRetry: () => show({ phase: "retrying" }),
       });
       if (!aliveRef.current) throw new UploadAbortedError();
-      const done = await finishUploadAction({ uploadId: ticket.uploadId, objectName: ticket.objectName });
+      show({ phase: "verifying" });
+      const done = await uploadCall("finish", { uploadId, objectName }).catch(() => ({
+        ok: false as const,
+        message: CHECK_FAILED,
+      }));
       if (!done.ok) {
-        /* The check usually released it already; releasing twice is harmless. */
-        await cancelUploadAction({ uploadId: ticket.uploadId }).catch(() => undefined);
+        release();
         showError({ field: role, message: done.message ?? UPLOAD_FAILED });
         return null;
       }
-      return ticket.uploadId;
+      return uploadId;
     } catch (err) {
-      await cancelUploadAction({ uploadId: ticket.uploadId }).catch(() => undefined);
+      release();
       if (err instanceof UploadAbortedError) return null;
       const tooLarge = err instanceof UploadHttpError && err.status === 413;
       showError({
@@ -399,7 +432,7 @@ export function PlEditor({
       return null;
     } finally {
       abortRef.current = null;
-      setUploads((u) => ({ ...u, [role]: null }));
+      show(null);
     }
   };
 
@@ -519,7 +552,7 @@ export function PlEditor({
          carried uploads, ask whether they are still staged: the save
          registers all of them or none, so none left means it went through. */
       if (carried.length > 0) {
-        const check = await remainingUploadsAction({
+        const check = await uploadCall("remaining", {
           uploadIds: carried.map((c) => c.uploadId),
         }).catch(() => null);
         if (check?.ok && check.remaining.length === 0) {
@@ -718,18 +751,24 @@ export function PlEditor({
         <span>
           {rule.label}
           <small>{state}</small>
-          {upload ? (
+          {upload && upload.phase !== "uploading" ? (
+            <small>
+              <LoaderCircle className="pl-spin" aria-hidden="true" />
+              {uploadText(role, upload)}
+            </small>
+          ) : null}
+          {upload?.phase === "uploading" ? (
             <>
-              <small>{`Uploading… ${Math.round(upload.progress * 100)}%`}</small>
+              <small>{`Uploading… ${uploadPercent(upload)}%`}</small>
               <span
                 className="pl-progress"
                 role="progressbar"
                 aria-label={rule.label}
                 aria-valuemin={0}
                 aria-valuemax={100}
-                aria-valuenow={Math.round(upload.progress * 100)}
+                aria-valuenow={uploadPercent(upload)}
               >
-                <span style={{ width: `${Math.round(upload.progress * 100)}%` }} />
+                <span style={{ width: `${uploadPercent(upload)}%` }} />
               </span>
             </>
           ) : null}
@@ -768,6 +807,17 @@ export function PlEditor({
   const leftTitle = kind === "contact" ? "Profile" : kind === "exhibition" ? "Exhibition details" : "Film details";
   const rightTitle = kind === "contact" ? "Contact details" : "Access & files";
   const upload = values.source === "upload";
+
+  /* One line by the buttons, seen and announced: which step the save is at.
+     The file's own row has the percentage, but on a phone that row can be in
+     the other panel. */
+  const activeRole = UPLOAD_ORDER.find((r) => uploads[r]);
+  const activeUpload = activeRole ? uploads[activeRole] : null;
+  const progressText = !busy
+    ? ""
+    : activeRole && activeUpload
+      ? uploadText(activeRole, activeUpload)
+      : "Saving…";
 
   const sourceChoice = (legend: string, uploadLabel: string, linkLabel: string) => (
     <fieldset className="pl-source" disabled={busy}>
@@ -996,7 +1046,11 @@ export function PlEditor({
             <p className="pl-err" id="pl-editor-err" role="alert">
               {error?.message ?? ""}
             </p>
-            {!error && !entry ? <p>Only a name or title is needed to save a draft.</p> : null}
+            <p role="status">
+              {busy ? <LoaderCircle className="pl-spin" aria-hidden="true" /> : null}
+              {progressText}
+            </p>
+            {!busy && !error && !entry ? <p className="pl-editor-hint">Only a name or title is needed to save a draft.</p> : null}
           </div>
           <div className="pl-editor-actions">
             <button type="button" className="pl-outline" onClick={saveDraft} disabled={busy}>

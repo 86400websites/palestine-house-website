@@ -8,6 +8,7 @@ import {
   probe,
 } from "./helpers/app";
 import { ROLES, rolePassword } from "./helpers/roles";
+import { expectUploadRouteForAdmin, expectUploadRouteShut } from "./helpers/upload-route";
 
 /* PL1 — the Program Library, read-only, both viewports. Section I of
    docs/FEATURE-LIST.md (PROPOSED lines PL-001…PL-013, awaiting the owner's
@@ -114,6 +115,11 @@ test.describe("anonymous", () => {
   }) => {
     await expectFileRoutesShut(request, "anonymous");
   });
+
+  test("PL-021 (a stranger): the upload endpoint gives nothing", async ({ request, baseURL }) => {
+    const says = "Your session expired — sign in again.";
+    await expectUploadRouteShut(request, baseURL!, "anonymous", says);
+  });
 });
 
 test.describe("as the pending partner", () => {
@@ -144,6 +150,14 @@ test.describe("as the pending partner", () => {
     // own long-standing "Program" title, which names nothing new.)
     expect(new Set(titles.values()).size, JSON.stringify(Object.fromEntries(titles))).toBe(1);
     await expectFileRoutesShut(request, "pending");
+  });
+
+  test("PL-021 (a pending partner): the upload endpoint gives nothing", async ({
+    request,
+    baseURL,
+  }) => {
+    const says = "Something went wrong. Please try again.";
+    await expectUploadRouteShut(request, baseURL!, "pending", says);
   });
 });
 
@@ -254,6 +268,11 @@ test.describe("as the approved partner", () => {
     request,
   }) => {
     await expectFileRoutesShut(request, "approved");
+  });
+
+  test("PL-021 (a member): the upload endpoint gives nothing", async ({ request, baseURL }) => {
+    const says = "Something went wrong. Please try again.";
+    await expectUploadRouteShut(request, baseURL!, "approved partner", says);
   });
 
   test("PL-007: the library pages keep the site's CSP; only the editor may reach Storage", async ({
@@ -369,6 +388,13 @@ test.describe("as the HQ admin", () => {
     // Closing an untouched editor goes straight back to the list.
     await page.getByRole("button", { name: "Close" }).click();
     await page.waitForURL("**/admin/content/program-library?collection=films");
+  });
+
+  test("PL-021 (the admin): the upload endpoint answers this site's own pages, and no other site's", async ({
+    request,
+    baseURL,
+  }) => {
+    await expectUploadRouteForAdmin(request, baseURL!);
   });
 
   test("PL-007 (editor): only the editor's CSP allows the direct-to-Storage upload", async ({

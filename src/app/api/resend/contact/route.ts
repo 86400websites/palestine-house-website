@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { sendEmail } from "@/lib/resend/client";
+import { notifyAdmins } from "@/lib/resend/notify-admins";
 import { isProductionRuntime } from "@/lib/env";
 
 /* Contact form → Resend (S12 12-5) — public POST.
@@ -12,7 +13,8 @@ import { isProductionRuntime } from "@/lib/env";
    Honest no-op success in local/Preview when Resend (or the destination inbox)
    is unconfigured; in Production a missing key/inbox or a failed send FAILS
    CLOSED so a message is never silently dropped. Responses carry no upstream
-   body.
+   body. Once the inbox has it, every admin gets a copy (notify-admins.ts),
+   which can neither slow nor fail this response.
 
    DEFERRED to S14 (the known public-write gap — PROJECT-STATUS.md §7): Upstash
    rate-limiting + Turnstile. This sprint ships zod + fail-closed-in-Production
@@ -43,15 +45,16 @@ export async function POST(req: Request) {
   const { name, email, subject, message } = parsed.data;
   const to = process.env.RESEND_TO_EMAIL;
 
+  const notification = {
+    replyTo: email,
+    subject: `Contact form: ${subject}`,
+    text: `Name: ${name}\nEmail: ${email}\nSubject: ${subject}\n\n${message}`,
+  };
+
   // The destination inbox is route-specific config; without it (or without the
   // provider) there is nowhere to deliver, so treat it as not-configured.
   const result = to
-    ? await sendEmail({
-        to,
-        replyTo: email,
-        subject: `Contact form: ${subject}`,
-        text: `Name: ${name}\nEmail: ${email}\nSubject: ${subject}\n\n${message}`,
-      })
+    ? await sendEmail({ to, ...notification })
     : ({ configured: false } as const);
 
   if (!result.configured) {
@@ -70,5 +73,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false }, { status: 502 });
   }
 
+  notifyAdmins(notification);
   return NextResponse.json({ ok: true });
 }

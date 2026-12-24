@@ -154,9 +154,11 @@ change, decide on purpose: keep it (only if it's backwards-compatible) or run th
    only, they take a user id the server took from a verified session (D-PL1-c).
 4. **Never the secret key for user data.** No part of the app uses the Supabase secret /
    `service_role` key for normal user reads/writes — those go through the user's own session
-   under RLS, or one of these granted functions. The one exception is
-   `src/lib/program-library/privileged.ts` (D-PL1-c), which signs Program Library files and seals and
+   under RLS, or one of these granted functions. There are two exceptions.
+   `src/lib/program-library/privileged.ts` (D-PL1-c) signs Program Library files and seals and
    accepts uploads, only after the caller's own session has said yes.
+   `src/lib/resend/notify-admins.ts` (D-PL1F-a) reads the approved admins' email addresses, to send
+   them a copy of an application or contact message, and returns nothing.
 5. **Changes are additive / backwards-compatible.** The currently deployed site must work both
    before and after a change (expand → migrate → contract).
 

@@ -76,8 +76,9 @@ history.
   (browser + server clients). The middleware session refresh **passes the request through untouched**
   when those two are absent, so the marketing pages work without Supabase configured; `/apply`, the
   auth routes and everything gated need them.
-- `SUPABASE_SECRET_KEY` is read in one place only, `src/lib/program-library/privileged.ts` (D-PL1-c),
-  server-only and after the caller's own session authorizes; nothing else in `src/` reads it, and nothing should
+- `SUPABASE_SECRET_KEY` is read in two places only, both server-only: `src/lib/program-library/privileged.ts`
+  (D-PL1-c), after the caller's own session authorizes, and `src/lib/resend/notify-admins.ts` (D-PL1F-a),
+  to email admins a copy of applications and contact messages; nothing else in `src/` reads it, and nothing should
   without a recorded decision ([`docs/ENV-VARS-SAFETY.md`](./docs/ENV-VARS-SAFETY.md)).
 - Deployed values live in Vercel's environment settings, scoped per environment. Changing one
   requires a redeploy.
