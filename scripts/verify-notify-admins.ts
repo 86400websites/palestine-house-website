@@ -59,7 +59,15 @@ type Mail = { to: string | string[]; from: string; reply_to?: string; subject: s
 let single: Mail[] = [];
 let batches: Mail[][] = [];
 let logs: string[] = [];
-let broken: "" | "supabase" | "batch" | "single" = "";
+let broken: "" | "supabase" | "batch" | "single" | "leaky" | "recheck" = "";
+/* Something another admin does just before one step of the lookup is answered. */
+let meanwhile: { before: "approvals" | "address"; change: () => void } | undefined;
+const interrupt = (step: "approvals" | "address") => {
+  if (meanwhile?.before !== step) return;
+  meanwhile.change();
+  meanwhile = undefined;
+};
+let rosterReads = 0;
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   const body = () => JSON.parse(String(init?.body));
@@ -76,9 +84,12 @@ globalThis.fetch = async (input, init) => {
   if (url.host !== "db.invalid") throw new Error(`unexpected request to ${url.host}`);
   if (broken === "supabase") return Response.json({ message: "down" }, { status: 500 });
   if (url.pathname === "/rest/v1/admins") {
+    rosterReads += 1;
+    if (broken === "recheck" && rosterReads > 1) return Response.json({ message: "down" }, { status: 500 });
     return Response.json(PEOPLE.filter((p) => p.roster).map((p) => ({ user_id: p.id })));
   }
   if (url.pathname === "/rest/v1/profiles") {
+    interrupt("approvals");
     const asked = url.searchParams.get("id") ?? "";
     const wantsApproved = url.searchParams.get("is_approved") === "eq.true";
     return Response.json(
@@ -88,6 +99,8 @@ globalThis.fetch = async (input, init) => {
   const id = /^\/auth\/v1\/admin\/users\/([\w-]+)$/.exec(url.pathname)?.[1];
   const person = PEOPLE.find((p) => p.id === id);
   if (!person) throw new Error(`unexpected Supabase request: ${url.pathname}`);
+  if (broken === "leaky") throw new Error(`could not reach ${person.email}`);
+  interrupt("address");
   return Response.json({ id: person.id, email: person.email });
 };
 for (const level of ["info", "error", "warn"] as const) {
@@ -114,6 +127,7 @@ function prepare(env: Record<string, string | undefined>, fault: typeof broken) 
     else process.env[k] = v;
   }
   [single, batches, logs, afterwards, broken] = [[], [], [], [], fault];
+  rosterReads = 0;
 }
 async function submit(env: Record<string, string | undefined> = {}, fault: typeof broken = "") {
   prepare(env, fault);
@@ -192,6 +206,30 @@ async function main() {
 
   r = await submit({}, "single");
   check("the inbox email fails: the visitor is told, as before, and no copy goes out", r.status === 502 && batches.length === 0, r);
+
+  /* Someone stops being an admin between the first read and the send (review round 1, finding 1). */
+  const [first, second, waiting] = PEOPLE;
+  for (const [name, before, change, undo, expected] of [
+    ["an admin removed meanwhile", "address", () => (first.roster = false), () => (first.roster = true), "second@admin.invalid"],
+    ["an admin whose approval is withdrawn meanwhile", "address", () => (second.approved = false), () => (second.approved = true), "first@admin.invalid"],
+    [
+      "a waiting admin taken off the list, then approved as a partner,",
+      "approvals",
+      () => Object.assign(waiting, { roster: false, approved: true }),
+      () => Object.assign(waiting, { roster: true, approved: false }),
+      "first@admin.invalid,second@admin.invalid",
+    ],
+  ] as const) {
+    meanwhile = { before, change };
+    r = await submit();
+    undo();
+    const to = batches.flat().map((m) => m.to).sort().join();
+    check(`${name} gets no copy; the others do`, r.status === 200 && single.length === 1 && to === expected, to);
+  }
+  r = await submit({}, "recheck");
+  check("the last check cannot be made: no copy goes out, and it is logged", r.status === 200 && single.length === 1 && batches.length === 0 && logs.some((l) => l.startsWith("[notify-admins]")), logs);
+  r = await submit({}, "leaky");
+  check("an error that names an address is not repeated in the log", r.status === 200 && batches.length === 0 && logs.some((l) => l.startsWith("[notify-admins]")) && !/\.invalid/i.test(logs.join()), logs);
 
   /* The apply form: the inbox and the applicant as before, and the same copies. */
   let end = await apply();
