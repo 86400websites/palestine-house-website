@@ -1995,6 +1995,19 @@ html:has(.pl-dialog[open]) {
   background: var(--pl-green);
   transition: width 0.2s;
 }
+.pl-spin {
+  width: 1.1em;
+  height: 1.1em;
+  margin-inline-end: 6px;
+  vertical-align: -0.18em;
+  color: var(--pl-green);
+  animation: pl-spin 0.9s linear infinite;
+}
+@keyframes pl-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 .pl-channels {
   margin-top: var(--editor-gap);
 }

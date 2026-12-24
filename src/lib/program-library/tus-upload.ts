@@ -25,11 +25,30 @@
    path (renewToken, retried briefly if that call fails) and resumes from
    Storage's own offset. A renewal is allowed only after progress since the
    last one, so a refusal a fresh token does not cure ends the upload instead
-   of looping. No secret is used or needed here. */
+   of looping. No secret is used or needed here.
+
+   STALLS (PL1-FIX-01). A request that goes quiet is given up, never the whole
+   upload: a film may take hours as long as bytes keep moving. The clock
+   restarts with every byte sent, then waits once more for the answer. After a
+   stall the client asks Storage for its own offset and goes on from there; if
+   only the answer was lost, that offset is already the whole file. Three
+   stalls in a row with nothing gained end the upload. */
 
 export const CHUNK_SIZE = 6 * 1024 * 1024;
 const RETRY_DELAYS_MS = [0, 1000, 3000, 5000, 10000, 20000];
 const RENEW_DELAYS_MS = [0, 2000, 5000, 10000];
+/* Nothing sent for this long: the request has stalled. */
+const STALL_MS = 60_000;
+/* The answer to a request with no body (create, offset). */
+const REPLY_MS = 30_000;
+/* The answer to a chunk once it is all sent. Storage assembles a large file
+   before it answers the last chunk, so that one waits longer. */
+const CHUNK_REPLY_MS = 60_000;
+const LARGE_FILE = 100 * 1024 * 1024;
+const LARGE_FINAL_REPLY_MS = 300_000;
+const MAX_STALLS = 3;
+/* The token renewal is a server action, bounded here as well. */
+const RENEW_TIMEOUT_MS = 30_000;
 /* A ceiling only: the progress rule above is what stops a loop. */
 const MAX_RENEWALS = 1000;
 /* What Storage says when a token has expired or does not verify. */
@@ -47,6 +66,8 @@ export type TusOptions = {
   ticket: TusTicket;
   signal: AbortSignal;
   onProgress: (sent: number, total: number) => void;
+  /* A request failed or stalled and the upload is about to try again. */
+  onRetry?: () => void;
   /* A fresh token for the same reserved path, or null when the server
      refuses (the reservation is gone, the session ended). */
   renewToken?: () => Promise<string | null>;
@@ -78,6 +99,13 @@ export class UploadAbortedError extends Error {
   }
 }
 
+/* A request that went quiet (STALLS above). */
+class UploadStalledError extends Error {
+  constructor() {
+    super("stalled");
+  }
+}
+
 function b64(value: string): string {
   const bytes = new TextEncoder().encode(value);
   let bin = "";
@@ -106,6 +134,7 @@ function send(
   headers: Record<string, string>,
   body: Blob | null,
   signal: AbortSignal,
+  replyMs: number,
   onUpload?: (loaded: number) => void,
 ): Promise<XhrResult> {
   return new Promise((resolve, reject) => {
@@ -113,11 +142,31 @@ function send(
     const xhr = new XMLHttpRequest();
     xhr.open(method, url);
     for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
-    if (onUpload) xhr.upload.onprogress = (e) => onUpload(e.loaded);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stalled = false;
+    /* (Re)start the clock: quiet for `ms`, and the request is given up. */
+    const expectWithin = (ms: number) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        stalled = true;
+        xhr.abort();
+      }, ms);
+    };
+    if (body) {
+      xhr.upload.onprogress = (e) => {
+        expectWithin(e.loaded < body.size ? STALL_MS : replyMs);
+        onUpload?.(e.loaded);
+      };
+      xhr.upload.onload = () => expectWithin(replyMs);
+    }
     const abort = () => xhr.abort();
     signal.addEventListener("abort", abort, { once: true });
-    xhr.onload = () => {
+    const settle = () => {
+      clearTimeout(timer);
       signal.removeEventListener("abort", abort);
+    };
+    xhr.onload = () => {
+      settle();
       let body = "";
       try {
         body = method === "HEAD" ? "" : (xhr.responseText ?? "").slice(0, 300);
@@ -127,13 +176,14 @@ function send(
       resolve({ status: xhr.status, body, header: (n) => xhr.getResponseHeader(n) });
     };
     xhr.onerror = () => {
-      signal.removeEventListener("abort", abort);
+      settle();
       reject(new Error("network"));
     };
     xhr.onabort = () => {
-      signal.removeEventListener("abort", abort);
-      reject(new UploadAbortedError());
+      settle();
+      reject(stalled && !signal.aborted ? new UploadStalledError() : new UploadAbortedError());
     };
+    expectWithin(body ? STALL_MS : replyMs);
     xhr.send(body);
   });
 }
@@ -185,21 +235,22 @@ async function createUpload(opts: TusOptions, token: string): Promise<string> {
     },
     null,
     signal,
+    REPLY_MS,
   );
   if (res.status !== 201) throw new UploadHttpError(res.status, res.body);
   return uploadUrlFrom(res.header("Location"));
 }
 
 async function currentOffset(url: string, token: string, signal: AbortSignal): Promise<number> {
-  const res = await send("HEAD", url, baseHeaders(token), null, signal);
+  const res = await send("HEAD", url, baseHeaders(token), null, signal, REPLY_MS);
   if (res.status !== 200 && res.status !== 204) throw new UploadHttpError(res.status, res.body);
   const offset = Number(res.header("Upload-Offset"));
   if (!Number.isFinite(offset) || offset < 0) throw new Error("no offset");
   return offset;
 }
 
-/* A fresh token from the server. A thrown call (a dropped connection) or an
-   empty answer is tried again briefly before giving up. */
+/* A fresh token from the server. A thrown call (a dropped connection), an
+   empty answer or none in time is tried again briefly before giving up. */
 async function freshToken(
   renew: () => Promise<string | null>,
   signal: AbortSignal,
@@ -207,7 +258,7 @@ async function freshToken(
   for (const delay of RENEW_DELAYS_MS) {
     if (delay) await wait(delay, signal);
     try {
-      const token = await renew();
+      const token = await Promise.race([renew(), wait(RENEW_TIMEOUT_MS, signal).then(() => null)]);
       if (signal.aborted) throw new UploadAbortedError();
       if (token) return token;
     } catch (err) {
@@ -221,11 +272,12 @@ async function freshToken(
    UploadAbortedError when the admin cancels, or an Error after the retries
    are spent. Network drops resume from the server's own offset. */
 export async function tusUpload(opts: TusOptions): Promise<void> {
-  const { file, ticket, signal, onProgress, renewToken } = opts;
+  const { file, ticket, signal, onProgress, onRetry, renewToken } = opts;
   let token = ticket.token;
   let url: string | null = null;
   let offset = 0;
   let attempt = 0;
+  let stalls = 0;
   let renewals = 0;
   let renewedAt = -1;
   let resync = false;
@@ -237,8 +289,12 @@ export async function tusUpload(opts: TusOptions): Promise<void> {
         url = await createUpload(opts, token);
         offset = 0;
       } else if (attempt > 0 || resync) {
-        offset = await currentOffset(url, token, signal);
+        const held = await currentOffset(url, token, signal);
+        /* Storage kept more than this client knew: that is progress. */
+        if (held > offset) stalls = 0;
+        offset = held;
         resync = false;
+        onProgress(offset, file.size);
       }
       while (offset < file.size) {
         const end = Math.min(offset + CHUNK_SIZE, file.size);
@@ -253,6 +309,7 @@ export async function tusUpload(opts: TusOptions): Promise<void> {
           },
           file.slice(start, end),
           signal,
+          end === file.size && file.size > LARGE_FILE ? LARGE_FINAL_REPLY_MS : CHUNK_REPLY_MS,
           (loaded) => onProgress(Math.min(file.size, start + loaded), file.size),
         );
         if (res.status !== 204 && res.status !== 200) throw new UploadHttpError(res.status, res.body);
@@ -260,6 +317,7 @@ export async function tusUpload(opts: TusOptions): Promise<void> {
         offset = Number.isFinite(next) && next > start ? next : end;
         onProgress(offset, file.size);
         attempt = 0;
+        stalls = 0;
       }
       return;
     } catch (err) {
@@ -290,7 +348,9 @@ export async function tusUpload(opts: TusOptions): Promise<void> {
         throw err;
       }
       attempt += 1;
-      if (attempt >= RETRY_DELAYS_MS.length) throw err;
+      if (err instanceof UploadStalledError) stalls += 1;
+      if (attempt >= RETRY_DELAYS_MS.length || stalls >= MAX_STALLS) throw err;
+      onRetry?.();
       await wait(RETRY_DELAYS_MS[attempt], signal);
     }
   }
