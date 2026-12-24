@@ -22,8 +22,8 @@ Read [`AGENTS.md`](../../AGENTS.md) in the repo root **first**. It governs you: 
 - PR: #122 — https://github.com/86400websites/palestine-house-website/pull/122
 - Branch: `claude/pl1-fix-01-upload-and-admin-emails` (context only; it is not the review scope)
 - Merge-base SHA: `824cbd72a53cb3b1e73223670f208f8b8078751f`
-- Reviewed head SHA: `d5cae01516f32d75f4be2be5974ccdeeb0499b3b`
-- **Immutable range: `824cbd72a53cb3b1e73223670f208f8b8078751f..d5cae01516f32d75f4be2be5974ccdeeb0499b3b`**
+- Reviewed head SHA: `bb30eedfca8f65df5ced4600fc863e9c12faf7a8`
+- **Immutable range: `824cbd72a53cb3b1e73223670f208f8b8078751f..bb30eedfca8f65df5ced4600fc863e9c12faf7a8`**
 - Sprint record: [`docs/sprint-prompts/pl1-fix-01-upload-freeze-admin-emails.md`](../sprint-prompts/pl1-fix-01-upload-freeze-admin-emails.md)
 - Expected changed paths:
   - `src/lib/program-library/head-bytes.ts` (new), `admin-actions.ts`, `tus-upload.ts`, `privileged.ts` (header comment only)
@@ -32,7 +32,7 @@ Read [`AGENTS.md`](../../AGENTS.md) in the repo root **first**. It governs you: 
   - `eslint.config.mjs` (one more permitted reader of `SUPABASE_SECRET_KEY`)
   - `scripts/verify-program-library-upload.ts`, `scripts/verify-notify-admins.ts` (new), `tests/e2e/journeys.spec.ts`, `tests/e2e/helpers/realistic-files.ts` (new)
   - Docs: `AGENTS.md`, `CLAUDE.md`, `README.md`, and under `docs/`: `EMAIL-SETUP-CHECKLIST`, `ENV-VARS-SAFETY`, `FEATURE-LIST`, `PROJECT-STATUS`, `ROADMAP`, `SECURITY-CHECKLIST`, `TECH-ARCHITECTURE`, `program-library/README`, `program-library/DEPLOYMENT`, and the sprint record; and `supabase/sql/README.md` (a rule's wording; no SQL)
-  - This brief is committed after the reviewed head, so it is not in the range
+  - This file, in an earlier version that pins `d5cae01`. The version you are reading is committed after the reviewed head, because it names it; use this one's range
 - Review round: **1**.
 
 **Confirm both SHAs resolve and the actual changed-file list matches the expected paths before you review anything.** A mismatch is reported and the review stops.
