@@ -6,6 +6,7 @@ import {
   type BrowserContext,
   type Locator,
   type Page,
+  type Request,
   type Route,
 } from "@playwright/test";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
@@ -2104,13 +2105,15 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
   /* One save whose first file check gets no answer: the connection drops, or
      (worse) stays open and silent for ever, which the editor must give up on
      without anything after it waiting behind it (PL1-FIX-01 review round 1,
-     finding 2). */
+     finding 2). Call what it returns once the retry has saved, and not before:
+     taking the handler away lets a request it still holds go through, and the
+     answer would free whatever was waiting. */
   const saveWithCheckLost = async (how: "dropped" | "silent", save: () => Promise<void>) => {
-    let lost = 0;
+    let lost: Request | undefined;
     const loseCheck = async (route: Route) => {
       const req = route.request();
-      if (req.method() === "POST" && (req.postData() ?? "").includes('"objectName"')) {
-        lost += 1;
+      if (!lost && req.method() === "POST" && (req.postData() ?? "").includes('"objectName"')) {
+        lost = req;
         if (how === "dropped") await route.abort();
         return;
       }
@@ -2124,8 +2127,11 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
         .getByText("We could not check that file. Your details are still here. Please try again.")
         .first(),
     ).toBeVisible(SAVED);
-    await m.unroute(SITE, loseCheck);
-    expect(lost, "the check was not the request lost").toBe(1);
+    expect(lost, "the check was not the request lost").toBeDefined();
+    return async () => {
+      expect(lost?.failure(), "the lost check was left open, or answered").not.toBeNull();
+      await m.unroute(SITE, loseCheck);
+    };
   };
   const unpublish = async () => {
     await m.getByRole("button", { name: `Unpublish · ${TITLE}` }).click();
@@ -2159,8 +2165,8 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
   try {
     // A draft with a portrait photo and a real-sized PDF. On the first try the
     // check is never answered; the same button again saves both, into one
-    // entry, while that first request is still open at the other end. Every step is named while it runs, and nothing reads 100%
-    // before the server has said yes.
+    // entry, with that first check still unanswered. Every step is named while
+    // it runs, and nothing reads 100% before the server has said yes.
     await m.locator("#pl-f-category").filter({ visible: true }).selectOption({ index: 1 });
     await curator().fill("ROBOT TEST curator");
     await m.getByLabel("Upload file", { exact: true }).check();
@@ -2168,11 +2174,12 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
     await choose("Exhibition file", pdf);
     const saveDraft = () =>
       m.locator(".pl-editor-actions").getByRole("button", { name: "Save draft" }).click();
-    await saveWithCheckLost("silent", saveDraft);
+    const neverAnswered = await saveWithCheckLost("silent", saveDraft);
     await expect(curator()).toHaveValue("ROBOT TEST curator");
     await said();
     await saveDraft();
     await savedAs("draft");
+    await neverAnswered();
     const steps = await said();
     expect(steps).toEqual(
       expect.arrayContaining([
@@ -2262,11 +2269,12 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
     // The connection drops during the check: said plainly, and the same click
     // again finishes with the same file.
     await choose(COVER, landscape);
-    await saveWithCheckLost("dropped", submit);
+    const neverHeard = await saveWithCheckLost("dropped", submit);
     await expect(curator()).toHaveValue("ROBOT TEST second curator");
     expect(await coverHash(), "🔴 a failed check changed the live cover").toBe(sha256(wide.buffer));
     await submit();
     await savedAs("changes");
+    await neverHeard();
     await membersSee(landscape);
 
     // Square, for the last shape, on a phone: the photo's own row is in the

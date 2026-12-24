@@ -59,6 +59,8 @@ export async function POST(request: Request) {
     return Response.json(await run(body?.input), { headers: NO_STORE });
   } catch (err) {
     unstable_rethrow(err);
+    /* By kind only: a message could quote a path. */
+    console.error("[program-library] an upload call failed:", err instanceof Error ? err.name : "unknown");
     return notFoundResponse();
   }
 }

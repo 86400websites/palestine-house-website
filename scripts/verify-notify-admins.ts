@@ -9,6 +9,7 @@
  */
 
 import Module, { createRequire } from "node:module";
+import { createClient } from "@supabase/supabase-js";
 
 const nodeRequire = createRequire(__filename);
 /* Next's after(), cookies and redirect need a live request, and "server-only" refuses to load
@@ -39,6 +40,13 @@ const STAND_INS: Record<string, unknown> = {
     },
   },
   "@/lib/supabase/server": { createClient: async () => visitorSession },
+  /* The real one, unless a check needs it to throw: its own calls return errors and never do. */
+  "@supabase/supabase-js": {
+    createClient: (...args: Parameters<typeof createClient>) => {
+      if (broken === "leaky") throw new Error(`could not reach ${PEOPLE[0].email}`);
+      return createClient(...args);
+    },
+  },
 };
 const loader = Module as unknown as { _load: (id: string, ...rest: unknown[]) => unknown };
 const load = loader._load;
@@ -99,7 +107,6 @@ globalThis.fetch = async (input, init) => {
   const id = /^\/auth\/v1\/admin\/users\/([\w-]+)$/.exec(url.pathname)?.[1];
   const person = PEOPLE.find((p) => p.id === id);
   if (!person) throw new Error(`unexpected Supabase request: ${url.pathname}`);
-  if (broken === "leaky") throw new Error(`could not reach ${person.email}`);
   interrupt("address");
   return Response.json({ id: person.id, email: person.email });
 };
@@ -229,7 +236,7 @@ async function main() {
   r = await submit({}, "recheck");
   check("the last check cannot be made: no copy goes out, and it is logged", r.status === 200 && single.length === 1 && batches.length === 0 && logs.some((l) => l.startsWith("[notify-admins]")), logs);
   r = await submit({}, "leaky");
-  check("an error that names an address is not repeated in the log", r.status === 200 && batches.length === 0 && logs.some((l) => l.startsWith("[notify-admins]")) && !/\.invalid/i.test(logs.join()), logs);
+  check("an error that names an address is not repeated in the log", r.status === 200 && batches.length === 0 && logs.join() === "[notify-admins] failed: Error", logs);
 
   /* The apply form: the inbox and the applicant as before, and the same copies. */
   let end = await apply();
