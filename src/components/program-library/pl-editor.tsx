@@ -1069,7 +1069,7 @@ export function PlEditor({
               {busy ? <LoaderCircle className="pl-spin" aria-hidden="true" /> : null}
               {progressText}
             </p>
-            {!busy && !error && !entry ? <p>Only a name or title is needed to save a draft.</p> : null}
+            {!busy && !error && !entry ? <p className="pl-editor-hint">Only a name or title is needed to save a draft.</p> : null}
           </div>
           <div className="pl-editor-actions">
             <button type="button" className="pl-outline" onClick={saveDraft} disabled={busy}>

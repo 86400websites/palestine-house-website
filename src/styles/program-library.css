@@ -2141,11 +2141,13 @@ html:has(.pl-dialog[open]) {
     flex: 1;
     min-width: 0;
   }
-  .pl-editor-feedback {
+  .pl-editor-hint {
     display: none;
   }
-  .pl-editor-feedback:has(.pl-err:not(:empty)) {
-    display: block;
+  /* Nothing to say: take no room (the footer's 8px gap). Not display: none,
+     so a screen reader already knows the line when it speaks. */
+  .pl-editor-feedback:not(:has(:is(.pl-err, [role="status"]):not(:empty))) {
+    margin-bottom: -8px;
   }
   .pl .pl-panel-title h2 {
     font-size: 23px;

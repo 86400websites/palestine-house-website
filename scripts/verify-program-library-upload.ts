@@ -103,7 +103,7 @@ async function formatCheck() {
 // ---------------------------------------------------------------------------
 // 2. The resumable uploader
 // ---------------------------------------------------------------------------
-type Act = "ok" | "lost-answer" | "lost-bytes" | "drop" | "slow" | number;
+type Act = "ok" | "lost-answer" | "lost-bytes" | "part" | "drop" | "slow" | number;
 const SPEED = 1000;
 
 function fakeStorage(size: number, patches: Act[], after: Act = "ok") {
@@ -167,6 +167,10 @@ function fakeStorage(size: number, patches: Act[], after: Act = "ok") {
       this.upload.onprogress?.({ loaded: body!.size });
       this.upload.onload?.();
       if (act === "lost-bytes") return;
+      if (act === "part") {
+        stored = Math.min(size, from + 700_000); /* kept some, then silence */
+        return;
+      }
       stored = from + body!.size;
       if (act === "lost-answer") return;
       this.answer(204, { "Upload-Offset": String(stored) });
@@ -228,6 +232,9 @@ async function uploader() {
       end instanceof Error && !(end instanceof UploadAbortedError) && s.log.filter((l) => l.startsWith("PATCH")).length === 3,
       s.log.join(),
     );
+
+    s = fakeStorage(SIZE, [], "part");
+    check("a link too slow for a whole chunk still finishes, part by part", (await s.run()) === "done" && s.stored() === SIZE && s.retries() > 6, `${s.retries()} retries`);
 
     s = fakeStorage(SIZE, ["slow", "slow"]);
     check("a slow upload that keeps moving is never cut off", (await s.run()) === "done" && s.retries() === 0);

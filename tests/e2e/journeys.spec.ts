@@ -2035,12 +2035,13 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
   baseURL,
 }) => {
   /* PL1-FIX-01. J13's robot exhibition, always left a DRAFT with no file.
-     One minute of this is a real stall being waited out. */
-  test.setTimeout(720_000);
+     One minute of this is a real stall being waited out, and the limits are
+     wide because the big photo travels up once and down twice. */
+  test.setTimeout(1_200_000);
   const TITLE = "E2E Robot Exhibition";
   const BASE = "/admin/content/program-library";
-  const SLOW = { timeout: 30_000 };
-  const SAVED = { timeout: 180_000 };
+  const SLOW = { timeout: 60_000 };
+  const SAVED = { timeout: 300_000 };
   const COVER = "Cover photo (optional)";
   const admin = await roleContext(browser, baseURL!, "admin");
   const m = await admin.newPage();
@@ -2146,7 +2147,7 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
     expect(entryId, "the row does not name its entry").toBeTruthy();
     const coverPath = `/api/program-library/media/${entryId}/cover`;
     const coverHash = async () => {
-      const r = await p.request.get(coverPath, { maxRedirects: 0 });
+      const r = await p.request.get(coverPath, { maxRedirects: 0, timeout: 180_000 });
       return r.status() === 200 ? sha256(await r.body()) : `status ${r.status()}`;
     };
     expect(await coverHash(), "🔴 a member got a draft's cover").toBe("status 404");
@@ -2154,13 +2155,13 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
     /* What a member sees: the file byte for byte, at its own proportions, in
        a frame that crops the view and never stretches the picture. */
     const membersSee = async (shot: Shot) => {
-      await expect.poll(coverHash, { timeout: 60_000 }).toBe(sha256(shot.buffer));
+      await expect.poll(coverHash, { timeout: 240_000 }).toBe(sha256(shot.buffer));
       await p.goto("/program/library/exhibitions");
       const img = p.locator(`img[src*="${coverPath}"]`).first();
       await img.scrollIntoViewIfNeeded(SLOW);
       await expect
         .poll(() => img.evaluate((el) => [(el as HTMLImageElement).naturalWidth, (el as HTMLImageElement).naturalHeight]), {
-          timeout: 60_000,
+          timeout: 180_000,
         })
         .toEqual([shot.width, shot.height]);
       expect(await img.evaluate((el) => getComputedStyle(el).objectFit)).toBe("cover");
@@ -2227,11 +2228,18 @@ test("PL-019/PL-020 (J15): real cover photos of every shape save and reach membe
     await savedAs("changes");
     await membersSee(landscape);
 
-    // Square, for the last shape; still one entry after all of it.
+    // Square, for the last shape, on a phone: the photo's own row is in the
+    // panel left behind, so the line by the buttons has to say what is going on.
     await openEditor();
+    await m.setViewportSize({ width: 320, height: 568 });
     await choose(COVER, square);
+    await m.getByRole("button", { name: "Next", exact: true }).click();
     await submit();
+    const line = m.locator(".pl-editor-feedback [role='status']");
+    await expect(line).toHaveText(/^(Preparing upload|Uploading|Verifying image|Saving)…$/, SLOW);
+    await expect(line).toBeInViewport();
     await savedAs("changes");
+    await m.setViewportSize({ width: 1440, height: 900 });
     await membersSee(square);
     await openList();
     await expect(robotRow(), "a retry added a second entry").toHaveCount(1);
@@ -2264,9 +2272,9 @@ test("PL-019 (J16): a film, its guide and an exhibition ZIP of real size upload,
   /* PL1-FIX-01: the freeze was in the check every file goes through, so the
      other kinds are proved at real sizes too. Robot entries, left as drafts
      with no file. */
-  test.setTimeout(600_000);
+  test.setTimeout(900_000);
   const BASE = "/admin/content/program-library";
-  const SLOW = { timeout: 30_000 };
+  const SLOW = { timeout: 60_000 };
   const admin = await roleContext(browser, baseURL!, "admin");
   const m = await admin.newPage();
   m.on("dialog", (dialog) => void dialog.accept());

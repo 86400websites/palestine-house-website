@@ -279,6 +279,8 @@ export async function tusUpload(opts: TusOptions): Promise<void> {
   let offset = 0;
   let attempt = 0;
   let stalls = 0;
+  /* The most Storage has ever held: only beating it counts as progress. */
+  let best = 0;
   let renewals = 0;
   let renewedAt = -1;
   let resync = false;
@@ -291,8 +293,13 @@ export async function tusUpload(opts: TusOptions): Promise<void> {
         offset = 0;
       } else if (attempt > 0 || resync) {
         const held = await currentOffset(url, token, signal);
-        /* Storage kept more than this client knew: that is progress. */
-        if (held > offset) stalls = 0;
+        /* Storage kept part of what a failed request sent: that is progress,
+           so a link too slow for a whole chunk still gets there. */
+        if (held > best) {
+          best = held;
+          attempt = 0;
+          stalls = 0;
+        }
         offset = held;
         resync = false;
         onProgress(offset, file.size);
@@ -316,6 +323,7 @@ export async function tusUpload(opts: TusOptions): Promise<void> {
         if (res.status !== 204 && res.status !== 200) throw new UploadHttpError(res.status, res.body);
         const next = Number(res.header("Upload-Offset"));
         offset = Number.isFinite(next) && next > start ? next : end;
+        best = Math.max(best, offset);
         onProgress(offset, file.size);
         attempt = 0;
         stalls = 0;

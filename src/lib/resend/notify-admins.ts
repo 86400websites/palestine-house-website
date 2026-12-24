@@ -2,7 +2,6 @@ import "server-only";
 import { after } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { Resend } from "resend";
-import { isProductionRuntime } from "@/lib/env";
 
 /* A copy of a website notification for every admin (PL1-FIX-01).
 
@@ -25,7 +24,9 @@ import { isProductionRuntime } from "@/lib/env";
 
    PRODUCTION ONLY. A Preview's admins are the test project's, and the launch
    gate submits both forms on every run, so elsewhere the list is read and
-   counted but nobody is emailed. */
+   counted but nobody is emailed. VERCEL_ENV itself is asked, not
+   isProductionRuntime(): that treats an unknown place as production, which is
+   right for refusing and wrong for sending (a local production build). */
 
 type Notification = { subject: string; text: string; replyTo: string };
 
@@ -61,7 +62,7 @@ async function approvedAdminEmails(): Promise<string[]> {
 
 async function send({ subject, text, replyTo }: Notification): Promise<void> {
   const emails = await approvedAdminEmails();
-  if (!isProductionRuntime()) {
+  if (process.env.VERCEL_ENV !== "production") {
     console.info(`[notify-admins] not production: ${emails.length} admin copy(ies) not sent`);
     return;
   }
