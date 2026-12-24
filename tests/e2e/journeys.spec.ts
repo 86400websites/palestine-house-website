@@ -5,6 +5,7 @@ import {
   type Browser,
   type BrowserContext,
   type Locator,
+  type Page,
   type Route,
 } from "@playwright/test";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
@@ -18,6 +19,16 @@ import {
   openPanel,
   probe,
 } from "./helpers/app";
+import {
+  browserImage,
+  MP4_START,
+  noisePng,
+  padded,
+  PDF_START,
+  ZIP_START,
+  type Shot,
+  type Upload,
+} from "./helpers/realistic-files";
 import { ROLES, rolePassword, type RoleName } from "./helpers/roles";
 
 /* The write journeys — run ONCE per full run (their own Playwright project,
@@ -1992,6 +2003,378 @@ test("PL-017/PL-018 (J14): an overwrite-capable upload token minted while a rese
           .catch(() => {});
       }
     }
+    await admin.close();
+    await approved.close();
+  }
+});
+
+/* Every progress line the editor shows, in order, kept on the page. */
+async function recordProgress(page: Page): Promise<() => Promise<string[]>> {
+  await page.addInitScript(() => {
+    const said: string[] = [];
+    (window as unknown as { __plSaid: string[] }).__plSaid = said;
+    const note = () => {
+      const lines = document.querySelectorAll(".pl-editor-feedback [role='status'], .pl-file small");
+      for (const el of lines) {
+        const line = el.textContent?.trim() ?? "";
+        if (/…|%/.test(line) && !said.includes(line)) said.push(line);
+      }
+    };
+    new MutationObserver(note).observe(document, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  });
+  return () =>
+    page.evaluate(() => (window as unknown as { __plSaid: string[] }).__plSaid.splice(0));
+}
+
+test("PL-019/PL-020 (J15): real cover photos of every shape save and reach members whole; a lost answer, a failed check and a false image each say so, keep the form and the live entry, and the retry works", async ({
+  browser,
+  baseURL,
+}) => {
+  /* PL1-FIX-01. J13's robot exhibition, always left a DRAFT with no file.
+     One minute of this is a real stall being waited out. */
+  test.setTimeout(720_000);
+  const TITLE = "E2E Robot Exhibition";
+  const BASE = "/admin/content/program-library";
+  const SLOW = { timeout: 30_000 };
+  const SAVED = { timeout: 180_000 };
+  const COVER = "Cover photo (optional)";
+  const admin = await roleContext(browser, baseURL!, "admin");
+  const m = await admin.newPage();
+  m.on("dialog", (dialog) => void dialog.accept());
+  const said = await recordProgress(m);
+  /* Swallow the answer to the next upload's LAST chunk: Storage has the bytes
+     and the browser never hears. Registered in open(), before the uploader's
+     own handler, so it can keep the event from it. */
+  await m.addInitScript(() => {
+    const w = window as unknown as { __loseLastAnswer?: boolean };
+    const { open, setRequestHeader } = XMLHttpRequest.prototype;
+    const late = new WeakSet<XMLHttpRequest>();
+    XMLHttpRequest.prototype.setRequestHeader = function (k: string, v: string) {
+      if (k === "Upload-Offset" && Number(v) > 0) late.add(this);
+      return setRequestHeader.call(this, k, v);
+    };
+    XMLHttpRequest.prototype.open = function (this: XMLHttpRequest, ...args: unknown[]) {
+      if (args[0] === "PATCH") {
+        this.addEventListener("load", (e) => {
+          if (!w.__loseLastAnswer || !late.has(this)) return;
+          w.__loseLastAnswer = false;
+          e.stopImmediatePropagation();
+        });
+      }
+      return (open as (...a: unknown[]) => void).apply(this, args);
+    } as typeof XMLHttpRequest.prototype.open;
+  });
+  const approved = await roleContext(browser, baseURL!, "approved");
+  const p = await approved.newPage();
+
+  const robotRow = () => m.getByRole("row").filter({ hasText: TITLE });
+  const openList = async () => {
+    await m.goto(`${BASE}?collection=exhibitions`);
+    await expect(m.getByRole("heading", { level: 1, name: "Program Library" })).toBeVisible(SLOW);
+  };
+  const openEditor = async () => {
+    await openList();
+    await m.getByRole("link", { name: `Edit ${TITLE}` }).click();
+    await expect(m.getByRole("heading", { level: 1, name: "Edit exhibition" })).toBeVisible(SLOW);
+  };
+  const choose = (label: string, file: Upload) =>
+    m
+      .getByLabel(label, { exact: true })
+      .setInputFiles({ name: file.name, mimeType: file.mimeType, buffer: file.buffer });
+  const submit = () => m.locator(".pl-editor-actions .pl-submit").filter({ visible: true }).click();
+  const curator = () => m.locator("#pl-f-creator");
+  const savedAs = (kind: string) =>
+    m.waitForURL(`**${BASE}?collection=exhibitions&saved=${kind}`, SAVED);
+  const unpublish = async () => {
+    await m.getByRole("button", { name: `Unpublish · ${TITLE}` }).click();
+    await m.getByRole("dialog").getByRole("button", { name: "Unpublish" }).click();
+    await expect(robotRow().getByText("Draft")).toBeVisible(SLOW);
+  };
+
+  await openList();
+  if (await m.getByRole("button", { name: `Unpublish · ${TITLE}` }).count()) await unpublish();
+  const isNew = (await robotRow().count()) === 0;
+  if (isNew) {
+    await m.getByRole("link", { name: "Add exhibition" }).filter({ visible: true }).click();
+    await expect(m.getByRole("heading", { level: 1, name: "Add exhibition" })).toBeVisible(SLOW);
+    await m.locator("#pl-f-title").filter({ visible: true }).fill(TITLE);
+  } else {
+    await openEditor();
+  }
+  const portrait = await browserImage(m, "portrait.jpeg", "image/jpeg", 1200, 1800);
+  const landscape = await browserImage(m, "landscape.webp", "image/webp", 1800, 1200);
+  const square = await browserImage(m, "square.jpg", "image/jpeg", 1000, 1000);
+  const wide = noisePng("wide-near-the-limit.png", 3240, 810);
+  for (const shot of [portrait, landscape, square, wide]) {
+    expect(shot.buffer.length, `${shot.name} is too small to prove anything`).toBeGreaterThan(10_000);
+  }
+  expect(wide.buffer.length).toBeGreaterThan(7_800_000);
+  expect(wide.buffer.length).toBeLessThanOrEqual(8_000_000);
+
+  let cleaned = false;
+  try {
+    // A draft with a portrait photo and a real-sized PDF. Every step is named
+    // while it runs, and nothing reads 100% before the server has said yes.
+    await m.locator("#pl-f-category").filter({ visible: true }).selectOption({ index: 1 });
+    await curator().fill("ROBOT TEST curator");
+    await m.getByLabel("Upload file", { exact: true }).check();
+    await choose(COVER, portrait);
+    await choose("Exhibition file", padded("robot.pdf", "application/pdf", PDF_START, 400_000));
+    await said();
+    await m.locator(".pl-editor-actions").getByRole("button", { name: "Save draft" }).click();
+    await savedAs("draft");
+    const steps = await said();
+    expect(steps).toEqual(
+      expect.arrayContaining([
+        "Preparing upload…",
+        "Uploading…",
+        "Verifying image…",
+        "Verifying file…",
+        "Saving…",
+      ]),
+    );
+    expect(steps.some((s) => /^Uploading… \d+%$/.test(s)), "no percentage was shown").toBe(true);
+    expect(steps.filter((s) => s.includes("100%")), "100% before the server said yes").toEqual([]);
+    await expect(robotRow()).toHaveCount(1);
+
+    const href = await m.getByRole("link", { name: `Edit ${TITLE}` }).getAttribute("href");
+    const entryId = /([0-9a-f-]{36})/.exec(href ?? "")?.[1];
+    expect(entryId, "the row does not name its entry").toBeTruthy();
+    const coverPath = `/api/program-library/media/${entryId}/cover`;
+    const coverHash = async () => {
+      const r = await p.request.get(coverPath, { maxRedirects: 0 });
+      return r.status() === 200 ? sha256(await r.body()) : `status ${r.status()}`;
+    };
+    expect(await coverHash(), "🔴 a member got a draft's cover").toBe("status 404");
+
+    /* What a member sees: the file byte for byte, at its own proportions, in
+       a frame that crops the view and never stretches the picture. */
+    const membersSee = async (shot: Shot) => {
+      await expect.poll(coverHash, { timeout: 60_000 }).toBe(sha256(shot.buffer));
+      await p.goto("/program/library/exhibitions");
+      const img = p.locator(`img[src*="${coverPath}"]`).first();
+      await img.scrollIntoViewIfNeeded(SLOW);
+      await expect
+        .poll(() => img.evaluate((el) => [(el as HTMLImageElement).naturalWidth, (el as HTMLImageElement).naturalHeight]), {
+          timeout: 60_000,
+        })
+        .toEqual([shot.width, shot.height]);
+      expect(await img.evaluate((el) => getComputedStyle(el).objectFit)).toBe("cover");
+    };
+
+    // Published with a wide photo just under 8 MB, and the answer to its last
+    // chunk lost: the wait is said, Storage is asked, and nothing is re-sent.
+    await openEditor();
+    await choose(COVER, wide);
+    await m.evaluate(() => {
+      (window as unknown as { __loseLastAnswer?: boolean }).__loseLastAnswer = true;
+    });
+    const calls: string[] = [];
+    m.on("request", (r) => {
+      if (r.url().includes("/storage/v1/upload/resumable")) calls.push(r.method());
+    });
+    await submit();
+    await savedAs("published");
+    expect(await said()).toContain("Connection interrupted. Trying again…");
+    expect(calls.filter((c) => c === "PATCH"), "a chunk was sent twice").toHaveLength(2);
+    expect(calls, "Storage was not asked for its offset").toContain("HEAD");
+    await membersSee(wide);
+
+    // A text file named .png: refused by its bytes. What was typed stays, the
+    // buttons come back, and members keep the photo they had.
+    await openEditor();
+    await curator().fill("ROBOT TEST second curator");
+    await choose(COVER, {
+      name: "not-an-image.png",
+      mimeType: "image/png",
+      buffer: Buffer.from("ROBOT TEST: this is not an image.\n".repeat(200)),
+    });
+    await submit();
+    await expect(m.getByText("Use a JPG, PNG or WebP under 8 MB.").first()).toBeVisible(SAVED);
+    await expect(m.locator(".pl-editor-actions .pl-submit")).toBeEnabled();
+    await expect(curator()).toHaveValue("ROBOT TEST second curator");
+    expect(await coverHash(), "🔴 a refused image changed the live cover").toBe(sha256(wide.buffer));
+
+    // The connection drops during the check: said plainly, and the same click
+    // again finishes with the same file.
+    await choose(COVER, landscape);
+    let dropped = 0;
+    const dropCheck = async (route: Route) => {
+      const req = route.request();
+      if (req.method() === "POST" && (req.postData() ?? "").includes('"objectName"')) {
+        dropped += 1;
+        await route.abort();
+        return;
+      }
+      await route.continue();
+    };
+    await m.route(`**${BASE}/**`, dropCheck);
+    await submit();
+    await expect(
+      m
+        .getByText("We could not check that file. Your details are still here. Please try again.")
+        .first(),
+    ).toBeVisible(SAVED);
+    await m.unroute(`**${BASE}/**`, dropCheck);
+    expect(dropped, "the check was not the request dropped").toBe(1);
+    await expect(curator()).toHaveValue("ROBOT TEST second curator");
+    expect(await coverHash(), "🔴 a failed check changed the live cover").toBe(sha256(wide.buffer));
+    await submit();
+    await savedAs("changes");
+    await membersSee(landscape);
+
+    // Square, for the last shape; still one entry after all of it.
+    await openEditor();
+    await choose(COVER, square);
+    await submit();
+    await savedAs("changes");
+    await membersSee(square);
+    await openList();
+    await expect(robotRow(), "a retry added a second entry").toHaveCount(1);
+
+    // Clean up: both files off, back to a draft, in one save.
+    await openEditor();
+    await m.getByRole("button", { name: `Remove ${COVER}` }).click();
+    await m.getByRole("button", { name: "Remove Exhibition file" }).click();
+    await m.getByRole("button", { name: "Move to draft" }).first().click();
+    await m.getByRole("dialog").getByRole("button", { name: "Move to draft" }).click();
+    await savedAs("draft");
+    cleaned = true;
+  } finally {
+    if (!cleaned) {
+      // Best effort: never leave the robot published.
+      await openList().catch(() => {});
+      if (await m.getByRole("button", { name: `Unpublish · ${TITLE}` }).count().catch(() => 0)) {
+        await unpublish().catch(() => {});
+      }
+    }
+    await admin.close();
+    await approved.close();
+  }
+});
+
+test("PL-019 (J16): a film, its guide and an exhibition ZIP of real size upload, reach a member byte for byte, and come off again", async ({
+  browser,
+  baseURL,
+}) => {
+  /* PL1-FIX-01: the freeze was in the check every file goes through, so the
+     other kinds are proved at real sizes too. Robot entries, left as drafts
+     with no file. */
+  test.setTimeout(600_000);
+  const BASE = "/admin/content/program-library";
+  const SLOW = { timeout: 30_000 };
+  const admin = await roleContext(browser, baseURL!, "admin");
+  const m = await admin.newPage();
+  m.on("dialog", (dialog) => void dialog.accept());
+  const approved = await roleContext(browser, baseURL!, "approved");
+  const p = await approved.newPage();
+  const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  const cases = [
+    {
+      collection: "films",
+      title: "E2E Robot Film",
+      singular: "film",
+      source: "Upload film",
+      files: [
+        {
+          role: "film",
+          label: "Film file",
+          file: padded("robot-film.mp4", "video/mp4", MP4_START, 7_000_000),
+        },
+        {
+          role: "promo",
+          label: "Promo guide (optional)",
+          file: padded("robot-guide.docx", DOCX, ZIP_START, 60_000),
+        },
+      ],
+    },
+    {
+      collection: "exhibitions",
+      title: "E2E Robot Exhibition",
+      singular: "exhibition",
+      source: "Upload file",
+      files: [
+        {
+          role: "exhibition",
+          label: "Exhibition file",
+          file: padded("robot-panels.zip", "application/zip", ZIP_START, 1_500_000),
+        },
+      ],
+    },
+  ];
+  const plain = await playwrightRequest.newContext();
+  try {
+    for (const c of cases) {
+      const row = () => m.getByRole("row").filter({ hasText: c.title });
+      const openList = async () => {
+        await m.goto(`${BASE}?collection=${c.collection}`);
+        await expect(m.getByRole("heading", { level: 1, name: "Program Library" })).toBeVisible(SLOW);
+      };
+      const unpublish = async () => {
+        await openList();
+        const off = m.getByRole("button", { name: `Unpublish · ${c.title}` });
+        if ((await off.count()) === 0) return;
+        await off.click();
+        await m.getByRole("dialog").getByRole("button", { name: "Unpublish" }).click();
+        await expect(row().getByText("Draft")).toBeVisible(SLOW);
+      };
+      const openEditor = async () => {
+        await m.getByRole("link", { name: `Edit ${c.title}` }).click();
+        await expect(m.getByRole("heading", { level: 1, name: `Edit ${c.singular}` })).toBeVisible(
+          SLOW,
+        );
+      };
+      await unpublish();
+      if (await row().count()) {
+        await openEditor();
+      } else {
+        await m.getByRole("link", { name: `Add ${c.singular}` }).filter({ visible: true }).click();
+        await expect(m.getByRole("heading", { level: 1, name: `Add ${c.singular}` })).toBeVisible(
+          SLOW,
+        );
+        await m.locator("#pl-f-title").filter({ visible: true }).fill(c.title);
+      }
+      try {
+        await m.locator("#pl-f-category").filter({ visible: true }).selectOption({ index: 1 });
+        await m.locator("#pl-f-creator").fill("ROBOT TEST");
+        await m.getByLabel(c.source, { exact: true }).check();
+        for (const f of c.files) {
+          await m.getByLabel(f.label, { exact: true }).setInputFiles({ ...f.file });
+        }
+        await m.locator(".pl-editor-actions .pl-submit").filter({ visible: true }).click();
+        await m.waitForURL(`**${BASE}?collection=${c.collection}&saved=published`, {
+          timeout: 240_000,
+        });
+        const href = await m.getByRole("link", { name: `Edit ${c.title}` }).getAttribute("href");
+        const entryId = /([0-9a-f-]{36})/.exec(href ?? "")?.[1];
+        for (const f of c.files) {
+          const link = await p.request.get(`/api/program-library/file/${entryId}/${f.role}`, {
+            maxRedirects: 0,
+          });
+          expect(link.status(), `${f.file.name}: the member's file route`).toBe(303);
+          const got = await plain.get(link.headers()["location"] ?? "about:blank", {
+            timeout: 120_000,
+          });
+          expect(sha256(await got.body()), `${f.file.name}: other bytes were served`).toBe(
+            sha256(f.file.buffer),
+          );
+        }
+        await openEditor();
+        for (const f of c.files) await m.getByRole("button", { name: `Remove ${f.label}` }).click();
+        await m.getByRole("button", { name: "Move to draft" }).first().click();
+        await m.getByRole("dialog").getByRole("button", { name: "Move to draft" }).click();
+        await m.waitForURL(`**${BASE}?collection=${c.collection}&saved=draft`, { timeout: 60_000 });
+      } catch (err) {
+        await unpublish().catch(() => {});
+        throw err;
+      }
+    }
+  } finally {
+    await plain.dispose();
     await admin.close();
     await approved.close();
   }
