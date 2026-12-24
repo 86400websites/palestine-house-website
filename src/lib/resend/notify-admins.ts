@@ -16,7 +16,7 @@ import { Resend } from "resend";
    session here could. The key is used for one read-only question (the
    addresses of the approved admins). The addresses go to Resend only: this
    returns nothing, takes no recipient from its caller, and logs counts and
-   error names, never an address.
+   failures, never an address.
 
    BEST EFFORT. It runs after the response is sent (after()), so it can neither
    slow nor fail the form. No key, no admins or a refused send: logged, and the
