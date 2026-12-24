@@ -105,7 +105,7 @@ The owner also asked, in the same message, for all admins to receive the website
 ## Deviations & learnings
 - **Test files must be of realistic size.** A 70-byte image is a valid PNG and proved nothing about the read that failed at 1,024 bytes.
 - **Any server `fetch` whose body is not read to the end needs an abort signal** while Next splits responses.
-- **The build side read the diff twice before asking for this review.** The first read raised six points: three fixed (slow links that make progress no longer run out of attempts, the progress line shows on phones, only `VERCEL_ENV = production` may email admins), one refuted, one a repeat, one left as it is (below). The second found that a two-minute silence would end a long film upload, which is fixed, and that these docs claimed more than J15 and the email script proved, so both now test it.
+- **The build side read the diff three times before asking for this review.** The first read raised six points: three fixed (slow links that make progress no longer run out of attempts, the progress line shows on phones, only `VERCEL_ENV = production` may email admins), one refuted, one a repeat, one left as it is (below). The second found that a two-minute silence would end a long film upload, which is fixed, and that these docs claimed more than J15 and the email script proved, so both now test it. The third, over those fixes, corrected two sentences in these docs.
 - Images needed no code change: sizes and shapes were never restricted, the cards already crop the view without stretching the picture, and a cover that fails to load already falls back to its collection's picture.
 
 ## Not proven, and left as it is
@@ -115,5 +115,6 @@ The owner also asked, in the same message, for all admins to receive the website
 - **Saving the entry has no limit in the browser, only the server's 60 seconds.** That holds for the save that creates a new entry's draft before its files go up, and for the last one. Giving up sooner on the first of those could make a second entry, because the browser cannot tell whether it landed. Mostly inherited from PL1.
 
 ## Follow-ups (owner)
-- Check the Resend plan's sending limit. With three admins a contact message is four emails and an application is five, and the public forms have no rate limit until SYS1.5 (`PROJECT-STATUS.md` §7 #1).
+- **Resend, checked 2026-12-24:** the free plan (100 emails a day, 3,000 a month) is enough at today's volume. With three admins a contact message is four emails and an application is five, so about 25 messages in a day would use it up, and the public forms have no rate limit until SYS1.5 (`PROJECT-STATUS.md` §7 #1, #33).
+- FEATURE-LIST PL-019, PL-020 and FM-009: approved by the owner, 2026-12-24.
 - After the merge: send one contact message, retry a real upload, and reuse or finish the two entries the failed attempts left behind. Their stuck uploads are swept when an admin next begins an upload, once they are 24 hours old.
