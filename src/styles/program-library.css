@@ -1995,7 +1995,8 @@ html:has(.pl-dialog[open]) {
   background: var(--pl-green);
   transition: width 0.2s;
 }
-.pl-spin {
+.pl .pl-spin {
+  display: inline-block;
   width: 1.1em;
   height: 1.1em;
   margin-inline-end: 6px;
