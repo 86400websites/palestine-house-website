@@ -143,12 +143,13 @@ function send(
     xhr.open(method, url);
     for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let stalled = false;
-    /* (Re)start the clock: quiet for `ms`, and the request is given up. */
+    /* (Re)start the clock: quiet for `ms`, and the request is given up. It
+       settles here, not through onabort, which a browser may not send. */
     const expectWithin = (ms: number) => {
       clearTimeout(timer);
       timer = setTimeout(() => {
-        stalled = true;
+        settle();
+        reject(new UploadStalledError());
         xhr.abort();
       }, ms);
     };
@@ -181,7 +182,7 @@ function send(
     };
     xhr.onabort = () => {
       settle();
-      reject(stalled && !signal.aborted ? new UploadStalledError() : new UploadAbortedError());
+      reject(new UploadAbortedError());
     };
     expectWithin(body ? STALL_MS : replyMs);
     xhr.send(body);
