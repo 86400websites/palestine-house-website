@@ -8,6 +8,7 @@ import { betaPolicy } from "@/lib/planning/beta";
 import { getSafeOrigin, safeNextPath } from "@/lib/safe-redirect";
 import { upsertContact } from "@/lib/mailchimp/client";
 import { sendEmail } from "@/lib/resend/client";
+import { notifyAdmins } from "@/lib/resend/notify-admins";
 import { SITE_URL } from "@/lib/site";
 
 /* Server Actions for auth (run server-side so the browser never calls
@@ -259,17 +260,17 @@ export async function applyAction(
   // must NEVER block sign-up. Skipped on the idempotent-retry path above (that
   // applicant was emailed on their first apply). The HQ notification needs
   // RESEND_TO_EMAIL; the applicant confirmation needs only the sending pair.
-  // The applicant wording follows the CR1 public copy, section 7.5.
+  // The applicant wording follows the CR1 public copy, section 7.5. Every admin
+  // gets a copy of the HQ notification (notify-admins.ts), after the response.
   try {
     const hq = process.env.RESEND_TO_EMAIL;
-    if (hq) {
-      await sendEmail({
-        to: hq,
-        replyTo: email,
-        subject: `New application: ${name} — ${city}`,
-        text: `A new community application just arrived.\n\nName: ${name}\nEmail: ${email}\nCity: ${city}\nOrganisation: ${organisation || "—"}\n\nWhat interests you about Palestine House?\n${why}\n\nReview and decide here:\n${SITE_URL}/admin/approvals\n\n— Palestine House website`,
-      });
-    }
+    const notification = {
+      replyTo: email,
+      subject: `New application: ${name} — ${city}`,
+      text: `A new community application just arrived.\n\nName: ${name}\nEmail: ${email}\nCity: ${city}\nOrganisation: ${organisation || "—"}\n\nWhat interests you about Palestine House?\n${why}\n\nReview and decide here:\n${SITE_URL}/admin/approvals\n\n— Palestine House website`,
+    };
+    if (hq) await sendEmail({ to: hq, ...notification });
+    notifyAdmins(notification);
     await sendEmail({
       to: email,
       replyTo: process.env.RESEND_TO_EMAIL,

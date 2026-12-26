@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { COLLECTIONS, type PlCollection } from "./collections";
 import { bytesMatchExtension, FILE_ROLES, ROLE_RULES, type PlFileRole } from "./files";
+import { readHead } from "./head-bytes";
 import { attestationAvailable, attestUploadForCaller, type PlSealedCheck } from "./privileged";
 import type { PlActionResult, PlFormValues } from "./types";
 import { formatIssue, LIMITS, messageForPublishCode, publishIssue } from "./validation";
@@ -64,6 +65,7 @@ const GENERIC = "Something went wrong. Please try again.";
 const EXPIRED = "Your session expired — sign in again.";
 const MISSING = "This entry no longer exists. Go back to the list and try again.";
 const UPLOAD_FAILED = "The upload did not finish. Please choose the file again.";
+const CHECK_FAILED = "We could not check that file. Your details are still here. Please try again.";
 
 const BUCKET = "program-library";
 const LIBRARY_PATHS = ["/program/library", "/admin/content/program-library"];
@@ -258,7 +260,8 @@ export async function setPublishedAction(
 }
 
 // ---------------------------------------------------------------------------
-// Direct-to-Storage uploads.
+// Direct-to-Storage uploads. The editor reaches these five functions through
+// POST /api/program-library/upload, not as server actions (that route says why).
 // ---------------------------------------------------------------------------
 
 const beginSchema = z.object({
@@ -392,48 +395,22 @@ export async function renewUploadTokenAction(
 
 const HEAD_BYTES = 1024;
 const HEAD_RETRY_MS = [0, 500, 1500];
-
-/* Up to the first `limit` bytes of a response, then stop reading: even a
-   server that ignored the Range header never sends a film through here. */
-async function firstBytes(res: Response, limit: number): Promise<Uint8Array> {
-  const out = new Uint8Array(limit);
-  let have = 0;
-  const reader = res.body?.getReader();
-  if (!reader) return out.slice(0, 0);
-  try {
-    while (have < limit) {
-      const { done, value } = await reader.read();
-      if (done || !value) break;
-      const take = Math.min(value.length, limit - have);
-      out.set(value.subarray(0, take), have);
-      have += take;
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
-  }
-  return out.slice(0, have);
-}
+/* Each attempt's limit. Three attempts and their pauses stay well inside the
+   60 seconds the upload route may run (its maxDuration). */
+const HEAD_TIMEOUT_MS = 8_000;
 
 /* The first kilobyte of the uploaded object, read back as the admin, with a
-   short retry for a transient miss. Read between the seal and the accept,
-   and the accept proves the object did not change in between (every write
-   gives it a new version), so these are the sealed bytes. */
+   short retry for a transient miss, each attempt bounded. Read between the
+   seal and the accept, and the accept proves the object did not change in
+   between (every write gives it a new version), so these are the sealed
+   bytes. */
 async function headBytes(supabase: Supabase, objectName: string): Promise<Uint8Array | null> {
   for (const delay of HEAD_RETRY_MS) {
     if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
     const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(objectName, 60);
     if (error || !data?.signedUrl) continue;
-    try {
-      const res = await fetch(data.signedUrl, {
-        headers: { Range: `bytes=0-${HEAD_BYTES - 1}` },
-        cache: "no-store",
-      });
-      if (!res.ok) continue;
-      const head = await firstBytes(res, HEAD_BYTES);
-      if (head.length > 0) return head;
-    } catch {
-      /* try again */
-    }
+    const head = await readHead(data.signedUrl, HEAD_BYTES, HEAD_TIMEOUT_MS);
+    if (head) return head;
   }
   return null;
 }
@@ -478,15 +455,21 @@ export async function finishUploadAction(
      3. Accept (service-only): the object is still the one that was sealed.
         Only an accepted upload can be saved, so a direct database call
         cannot register bytes this server never checked. */
+  let unreadable = false;
   const attested = await attestUploadForCaller(uploadId, async (): Promise<PlSealedCheck> => {
     const head = await headBytes(supabase, path);
-    if (!head) return "unreadable";
+    if (!head) {
+      unreadable = true;
+      return "unreadable";
+    }
     return bytesMatchExtension(ext, head) ? "ok" : "mismatch";
   });
   if (!attested.ok) {
     return abandon(
       attested.reason !== "mismatch"
-        ? UPLOAD_FAILED
+        ? unreadable
+          ? CHECK_FAILED
+          : UPLOAD_FAILED
         : role === "cover"
           ? "Use a JPG, PNG or WebP under 8 MB."
           : `That file is not a real ${ext.toUpperCase()} file. Please check it and choose it again.`,

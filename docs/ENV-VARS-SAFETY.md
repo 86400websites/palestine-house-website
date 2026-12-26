@@ -57,13 +57,13 @@ These are the real names, taken from the committed `.env.example`. **Names only 
 
 | Name | What it is | Live in the code today? |
 |---|---|---|
-| `RESEND_API_KEY` | Resend transactional email | Yes — `src/lib/resend/client.ts` |
-| `RESEND_FROM_EMAIL` | The verified sending address | Yes — `src/lib/resend/client.ts` |
-| `RESEND_TO_EMAIL` | The inbox that receives contact + application notices | Yes — contact route, `src/lib/auth/actions.ts` |
+| `RESEND_API_KEY` | Resend transactional email | Yes — `src/lib/resend/client.ts`, `src/lib/resend/notify-admins.ts` |
+| `RESEND_FROM_EMAIL` | The verified sending address | Yes — `src/lib/resend/client.ts`, `src/lib/resend/notify-admins.ts` |
+| `RESEND_TO_EMAIL` | The inbox that receives contact + application notices. Every approved admin also gets a copy, from the Admins page, with no variable to set | Yes — contact route, `src/lib/auth/actions.ts`, `src/lib/resend/notify-admins.ts` |
 | `MAILCHIMP_API_KEY` | Marketing email | Yes — `src/lib/mailchimp/client.ts` (dormant, see below) |
 | `MAILCHIMP_SERVER_PREFIX` | Region suffix on the Mailchimp key | Yes — same file |
 | `MAILCHIMP_AUDIENCE_ID` | Target audience/list | Yes — same file |
-| `SUPABASE_SECRET_KEY` | The RLS-bypassing Supabase key (`sb_secret_…`) | **Yes, in one file only (PL1, owner decision D-PL1-c, 2026-12-21): `src/lib/program-library/privileged.ts`, server-only, after the caller's own session authorizes — to sign Program Library files for members and to seal and accept checked admin uploads. Set in Vercel: Preview = the TEST project's key, Production = the production key. Absent, the library fails closed. Nothing else in `src/` reads it, and nothing should without a recorded decision.** |
+| `SUPABASE_SECRET_KEY` | The RLS-bypassing Supabase key (`sb_secret_…`) | **Yes, in two files only, both server-only. `src/lib/program-library/privileged.ts` (PL1, owner decision D-PL1-c, 2026-12-21), after the caller's own session authorizes — to sign Program Library files for members and to seal and accept checked admin uploads. `src/lib/resend/notify-admins.ts` (owner decision D-PL1F-a, 2026-12-24), to look up the approved admins' addresses and email them a copy of new applications and contact messages. Set in Vercel: Preview = the TEST project's key, Production = the production key. Absent, the library fails closed and the admin copies are not sent (the business inbox still hears). Nothing else in `src/` reads it, and nothing should without a recorded decision.** |
 | `UPSTASH_REDIS_REST_URL` | Rate-limiter endpoint | **No — name reserved, arrives in SYS1.5** |
 | `UPSTASH_REDIS_REST_TOKEN` | Rate-limiter token | **No — name reserved, arrives in SYS1.5** |
 | `TURNSTILE_SECRET_KEY` | Turnstile server-side verification | **No — name reserved, arrives in SYS1.5** |
@@ -76,7 +76,7 @@ These are the real names, taken from the committed `.env.example`. **Names only 
 
 ### Supplied by Vercel, never set by hand
 
-`VERCEL_ENV`, `VERCEL_URL` and `VERCEL_BRANCH_URL` are injected by the hosting platform. The code reads them server-side (`src/lib/env.ts`, `src/lib/safe-redirect.ts`) to tell a real Production deployment apart from a Preview and to derive the right auth-redirect origin. **Do not add these to the Vercel dashboard by hand** — you would be overriding the platform's own answer.
+`VERCEL_ENV`, `VERCEL_URL` and `VERCEL_BRANCH_URL` are injected by the hosting platform. The code reads them server-side (`src/lib/env.ts`, `src/lib/safe-redirect.ts`, `src/lib/resend/notify-admins.ts`) to tell a real Production deployment apart from a Preview and to derive the right auth-redirect origin. **Do not add these to the Vercel dashboard by hand** — you would be overriding the platform's own answer.
 
 ### Local-only, for the verification scripts
 
@@ -99,7 +99,7 @@ Supabase issues **two** keys and they look similar enough to swap by accident. T
 
 Why the publishable key is safe to expose: every table is RLS default-deny, and the platform's data is read through hardened `SECURITY DEFINER` RPCs that check `is_approved` server-side. A stranger holding the publishable key gets exactly what an anonymous visitor gets: nothing gated.
 
-Why the secret key is not: it ignores all of that. Pasting `sb_secret_…` into a `NEXT_PUBLIC_` name would publish, to every visitor, a key that can read every partner's account, every application and every private template. That is why `SUPABASE_SECRET_KEY` has exactly one reader in `src/`, `src/lib/program-library/privileged.ts` (D-PL1-c), and why any other reader needs a recorded decision and a plan first, per `CLAUDE.md`.
+Why the secret key is not: it ignores all of that. Pasting `sb_secret_…` into a `NEXT_PUBLIC_` name would publish, to every visitor, a key that can read every partner's account, every application and every private template. That is why `SUPABASE_SECRET_KEY` has exactly two readers in `src/`, `src/lib/program-library/privileged.ts` (D-PL1-c) and `src/lib/resend/notify-admins.ts` (D-PL1F-a), and why any other reader needs a recorded decision and a plan first, per `CLAUDE.md`.
 
 **Also never in client code, ever:** the Supabase JWT secret, the database password, or a direct database connection string.
 

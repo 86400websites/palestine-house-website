@@ -12,6 +12,14 @@ local/Preview, and the **public contact form fails closed (a soft error) on
 real Production** so a message is never silently lost. **None of this touches
 the code** — it is all keys + DNS + a redeploy.
 
+**Admins hear too (PL1-FIX-01).** In Production, flows 1 and 2 below also send
+each approved admin on the Admins page their own copy, with nothing to set up:
+add or remove an admin there and the emails follow. The business inbox is
+unchanged. A contact message therefore costs 1 email plus one per admin, and an
+application 2 plus one per admin. The Resend free plan allows 100 emails a day
+(until midnight UTC) and 3,000 a month, then refuses the rest without queueing
+them: with three admins, about 25 contact messages or 20 applications a day.
+
 **What it turns on — the three flows (all Resend, all plain-text):**
 
 1. **Contact form** (`/contact`) → emails **you** (`RESEND_TO_EMAIL`), Reply goes to the sender.
