@@ -2,10 +2,12 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { PeBetaBadge } from "@/components/planning/pe-beta";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { Menu, X, ArrowRight } from "lucide-react";
 import { WORKSPACE_CHROME } from "@/lib/workspace-v2/spec";
+import { StarMark } from "@/components/shared/ornament";
 
 /* Workspace v2 header (PP2 2c) — the owner's final mockup, rebuilt.
 
@@ -34,7 +36,7 @@ const NAV_HREF: Record<string, string> = {
   support: "/support",
 };
 
-export function PwHeader() {
+export function PwHeader({ plannerHref }: { plannerHref?: string }) {
   const pathname = usePathname();
   const [scrolled, setScrolled] = React.useState(false);
   const [menuOpen, setMenuOpen] = React.useState(false);
@@ -146,6 +148,9 @@ export function PwHeader() {
           </nav>
 
           <div className="pw-header-actions">
+            {plannerHref && <Link href={plannerHref} className="pw-planner-cta">
+              <StarMark /> AI Event Planner <PeBetaBadge />
+            </Link>}
             <Link
               href="/account"
               className="pw-header-action pw-header-action--account"
@@ -206,6 +211,9 @@ export function PwHeader() {
             );
           })}
         </nav>
+        {plannerHref && <Link href={plannerHref} className="pw-planner-mobile">
+          <StarMark /><span>AI Event Planner</span><PeBetaBadge /><ArrowRight size={16} aria-hidden="true" />
+        </Link>}
         <Link href="/account" className="pw-mobile-panel-account">
           <span>{WORKSPACE_CHROME.account.label}</span>
           <ArrowRight className="pw-icon" aria-hidden="true" />

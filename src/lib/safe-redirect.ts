@@ -1,4 +1,5 @@
 import { headers } from "next/headers";
+import { betaEntryUrl, betaPolicy } from "@/lib/planning/beta";
 
 /* Same-origin redirect safety for auth flows (SUPABASE-VERCEL-SETUP.md "Auth
    redirect & Site URL guidance" + SECURITY-CHECKLIST §6). Two jobs:
@@ -69,6 +70,17 @@ function originFromUrlLike(value: string | undefined): string | null {
 /* Resolve a trusted, allow-listed origin from request headers, with
    deployment-env and NEXT_PUBLIC_SITE_URL fallbacks — each itself validated. */
 export function resolveSafeOrigin(requestHeaders: Headers): string {
+  if (betaPolicy().beta) {
+    const entry = betaEntryUrl();
+    const dedicated = entry ? new URL(entry).origin : null;
+    const deployments = [process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL]
+      .filter((host): host is string => Boolean(host && PREVIEW_HOST.test(host)))
+      .map((host) => "https://" + host);
+    const requestHost = (requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host") ?? "").split(",")[0].trim();
+    const local = process.env.NODE_ENV !== "production" && LOCALHOST.test(requestHost)
+      ? buildOrigin(requestHost) : null;
+    return local ?? dedicated ?? deployments[0] ?? FALLBACK_ORIGIN;
+  }
   return (
     buildOrigin(
       requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host"),

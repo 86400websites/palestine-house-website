@@ -5,6 +5,7 @@ import { Reveal } from "@/components/motion/reveal";
 import { LoginForm } from "@/components/sections/auth-forms";
 import { getArtworkSrc } from "@/components/shared/artwork";
 import { createClient } from "@/lib/supabase/server";
+import { betaPolicy } from "@/lib/planning/beta";
 import { safeNextPath } from "@/lib/safe-redirect";
 
 /* Login (/login). Copy verbatim from the CR1 public copy, section 8;
@@ -23,7 +24,10 @@ export default async function LoginPage({
 }: {
   searchParams: Promise<{ next?: string }>;
 }) {
-  const { next } = await searchParams;
+  const beta = betaPolicy();
+  if (beta.beta && !beta.ready) redirect("/darb-beta");
+  const { next: requested } = await searchParams;
+  const next = beta.beta ? "/my-events" : requested;
 
   const supabase = await createClient();
   const {
@@ -38,7 +42,7 @@ export default async function LoginPage({
       <div className="ph-container auth-inner">
         <Reveal className="auth-card has-art">
           <div className="auth-card-main">
-            <LoginForm next={next} />
+            <LoginForm beta={beta.beta} next={next} />
           </div>
           <div className="auth-art" aria-hidden="true">
             <Image

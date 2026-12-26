@@ -1,0 +1,445 @@
+import { NextResponse, type NextRequest } from "next/server";
+import { z } from "zod";
+import { betaPolicy } from "@/lib/planning/beta";
+import { createServiceClient } from "@/lib/supabase/service";
+import { AI_CONSENT_VERSION, checkAiEligibility } from "@/lib/planning/ai/config";
+import { createGeminiProvider, isValidModelName } from "@/lib/planning/ai/gemini";
+import { AiProviderError, type AiProviderErrorCode } from "@/lib/planning/ai/provider";
+import { StreamSplitter } from "@/lib/planning/ai/stream-split";
+import { buildSystemInstruction } from "@/lib/planning/ai/system-instruction";
+import { buildModelContext, mergeAiUpdate, selectRecentMessages } from "@/lib/planning/memory";
+import { computeProgress } from "@/lib/planning/progress";
+import { getPlanningSession, isUuid, loadEventBundle, readServerAiConfig } from "@/lib/planning/queries";
+import { redactSensitive } from "@/lib/planning/redact";
+import { parseAiUpdate } from "@/lib/planning/updates";
+import type { AgentErrorCode, AgentStreamEvent } from "@/lib/planning/types";
+
+/* POST /api/agent — the Event Planning Assistant (EP1).
+
+   The integration architecture the owner specified:
+
+     chat UI → this Route Handler → [auth · approval · event ownership ·
+     validation · rate limit · system instruction · event memory] → Gemini
+     (streaming) → streamed back to the chat UI.
+
+   Order of gates, each failing closed with a neutral message:
+     1. live AI configured (config.ts) — checked first so a request never
+        touches the database when AI is off. No location check of any kind;
+     2. a signed-in session (401) and live approval (403);
+     3. a strict, size-capped JSON body (zod);
+     4. AI-processing consent at the current version (428);
+     5. planning_claim_ai_turn: event ownership + approval in the database,
+        one in-flight reply per event, the shared per-user rate limit, and
+        duplicate prevention on the client's message id — the user's message
+        is stored here, exactly once.
+   Only then is the provider called, with the server-side system instruction,
+   the event's structured memory and a bounded window of recent turns — all
+   loaded from Supabase on the server and redacted. Nothing the client sends
+   is used as an instruction, an owner id or conversation history.
+
+   The reply streams to the client as newline-delimited JSON
+   (AgentStreamEvent). The client may cancel (Stop generating); a disconnect
+   or timeout aborts the upstream request, and whatever text had arrived is
+   saved as an interrupted reply so Retry can regenerate it (same assistant
+   client id → the interrupted reply is replaced, not duplicated).
+
+   GEMINI_API_KEY is read in readServerAiConfig() on the server and is passed
+   only to the provider module. It is never returned, logged or sent to the
+   browser. Provider errors are mapped to codes; raw bodies never leave. */
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+const MAX_BODY_BYTES = 16 * 1024;
+
+const bodySchema = z
+  .object({
+    eventId: z.string().refine(isUuid),
+    clientMessageId: z.string().refine(isUuid),
+    assistantClientId: z.string().refine(isUuid),
+    message: z.string().trim().min(1).max(2000),
+  })
+  .strict()
+  .refine(({ clientMessageId, assistantClientId }) => clientMessageId !== assistantClientId);
+
+const NO_STORE = { "Cache-Control": "no-store" };
+
+function errorJson(status: number, code: AgentErrorCode, message: string, retryable = false) {
+  const body: AgentStreamEvent = { type: "error", code, message, retryable };
+  return NextResponse.json(body, { status, headers: NO_STORE });
+}
+
+const COPY: Record<string, string> = {
+  ai_unavailable: "The assistant isn't available right now. Guided planning still works, and your plan is saved.",
+  quota: "The assistant has reached its free usage limit for now. Your plan is saved — keep going with guided planning and try the assistant again later.",
+  rate_limited: "The assistant is busy right now. Please wait a minute and try again.",
+  timeout: "The assistant took too long to reply. Your message is saved — try again.",
+  network: "We couldn't reach the assistant. Your message is saved — try again.",
+  blocked: "The assistant couldn't respond to that. Try rephrasing your message.",
+  provider: "The assistant couldn't finish that reply. Your message is saved — try again.",
+  save_failed: "The reply couldn't be saved. Please try again.",
+};
+
+function mapProviderError(code: AiProviderErrorCode): { code: AgentErrorCode; retryable: boolean } {
+  switch (code) {
+    case "quota":
+      return { code: "quota", retryable: false };
+    case "rate_limited":
+      return { code: "rate_limited", retryable: true };
+    case "timeout":
+      return { code: "timeout", retryable: true };
+    case "network":
+    case "unavailable":
+      return { code: "network", retryable: true };
+    case "blocked":
+      return { code: "blocked", retryable: false };
+    case "bad_response":
+      return { code: "provider", retryable: true };
+    default:
+      // not_configured · auth · model_unavailable · a provider-side refusal
+      // ("region"): an operator problem, not
+      // the partner's — same neutral copy, no retry loop.
+      return { code: "ai_unavailable", retryable: false };
+  }
+}
+
+export async function POST(request: NextRequest) {
+  // 1. Configuration only (no location check).
+  if (!betaPolicy().ready) return errorJson(503, "ai_unavailable", COPY.ai_unavailable);
+  const config = readServerAiConfig();
+  const eligibility = checkAiEligibility(config, isValidModelName);
+  if (!eligibility.ok) return errorJson(503, "ai_unavailable", COPY.ai_unavailable);
+
+  // 2. Session + live approval.
+  const session = await getPlanningSession();
+  if (!session.ok) {
+    return session.reason === "auth"
+      ? errorJson(401, "unauthenticated", "Your session has expired. Please sign in again.")
+      : errorJson(403, "pending", "Darb is available to invited organisers with approved Beta accounts.");
+  }
+  const { supabase } = session;
+  const user = { id: session.userId };
+
+  // 3. Body: size-capped, strict.
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > MAX_BODY_BYTES) return errorJson(413, "invalid", "That message is too long.");
+  let raw = "";
+  let bytes = 0;
+  const reader = request.body?.getReader();
+  if (!reader) return errorJson(400, "invalid", "That message couldn't be read.");
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_BODY_BYTES) {
+        void reader.cancel().catch(() => {});
+        return errorJson(413, "invalid", "That message is too long.");
+      }
+      raw += decoder.decode(value, { stream: true });
+    }
+    raw += decoder.decode();
+  } catch {
+    return errorJson(400, "invalid", "That message couldn't be read.");
+  } finally {
+    reader.releaseLock();
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    return errorJson(400, "invalid", "That message couldn't be read.");
+  }
+  const parsed = bodySchema.safeParse(json);
+  if (!parsed.success) return errorJson(400, "invalid", "Please write a message of up to 2,000 characters.");
+  const { eventId, clientMessageId, assistantClientId, message } = parsed.data;
+
+  // 4. Consent at the current version.
+  const { data: consent } = await supabase
+    .from("planning_user_settings")
+    .select("ai_consent_version,ai_consent_at")
+    .eq("user_id", user.id)
+    .maybeSingle();
+  const c = consent as { ai_consent_version: string | null; ai_consent_at: string | null } | null;
+  if (!c?.ai_consent_at || c.ai_consent_version !== AI_CONSENT_VERSION) {
+    return errorJson(428, "consent_required", "Please review how the assistant uses your information first.");
+  }
+
+  // Archived events are read-only until restored.
+  const { data: statusRow } = await supabase
+    .from("planning_events")
+    .select("status")
+    .eq("id", eventId)
+    .eq("owner_id", user.id)
+    .maybeSingle();
+  if (!statusRow) return errorJson(404, "not_found", "This event isn't available.");
+  if ((statusRow as { status: string }).status === "archived") {
+    return errorJson(409, "invalid", "Restore this event to keep planning.");
+  }
+
+  // 5. Claim the turn through the server-trusted boundary (migration 0036):
+  //    the AI-turn RPCs accept only the server role. The user id passed is
+  //    the one verified above by auth.getUser(); ownership, approval,
+  //    consent version, per-user quota and the project-wide cap are all
+  //    re-checked in the database from the server-owned policy. Every READ
+  //    below stays on the partner's own session under RLS.
+  const server = createServiceClient();
+  if (!server) return errorJson(503, "ai_unavailable", COPY.ai_unavailable);
+  const { data: claimRows, error: claimError } = await server.rpc("planning_server_claim_ai_turn", {
+    p_user_id: user.id,
+    p_event_id: eventId,
+    p_client_id: clientMessageId,
+    p_content: message,
+  });
+  if (claimError) {
+    return claimError.code === "42501"
+      ? errorJson(404, "not_found", "This event isn't available.")
+      : errorJson(500, "save_failed", "Your message couldn't be saved. Please try again.", true);
+  }
+  const claim = (Array.isArray(claimRows) ? claimRows[0] : claimRows) as
+    | { status: string; turn_id: string | null; user_message_id: string | null; assistant_content: string | null; memory_saved: boolean }
+    | undefined;
+  if (!claim) return errorJson(500, "save_failed", "Your message couldn't be saved. Please try again.", true);
+
+  switch (claim.status) {
+    case "archived":
+      return errorJson(409, "invalid", "Restore this event to keep planning.");
+    case "consent_required":
+      return errorJson(428, "consent_required", "Please review how the assistant uses your information first.");
+    case "busy":
+      return errorJson(409, "busy", "The assistant is still replying to your previous message.", true);
+    case "rate_limited_minute":
+      return errorJson(429, "rate_limited", "You're sending messages quickly. Please wait a minute and try again.", true);
+    case "project_cap":
+      return errorJson(429, "quota", COPY.quota);
+    case "rate_limited_day":
+      return errorJson(429, "rate_limited", "You've reached today's assistant limit. Guided planning is still available, and your plan is saved.");
+    case "duplicate": {
+      const bundle = await loadEventBundle(supabase, user.id, eventId, 0);
+      const done: AgentStreamEvent = {
+        type: "done",
+        messageId: null,
+        clientId: assistantClientId,
+        event: bundle?.event ?? null,
+        tasks: bundle?.tasks ?? null,
+        memorySaved: claim.memory_saved,
+        duplicate: true,
+        reply: claim.assistant_content ?? undefined,
+      };
+      return new Response(`${JSON.stringify(done)}\n`, {
+        headers: { "Content-Type": "application/x-ndjson; charset=utf-8", ...NO_STORE },
+      });
+    }
+    case "ok":
+      break;
+    default:
+      return errorJson(500, "save_failed", "Your message couldn't be saved. Please try again.", true);
+  }
+  const turnId = claim.turn_id!;
+  const userMessageId = claim.user_message_id;
+
+  // Load the authorised context from the database (never from the client).
+  const bundle = await loadEventBundle(supabase, user.id, eventId, 40);
+  if (!bundle) {
+    await server.rpc("planning_server_finish_ai_turn", {
+      p_user_id: user.id, p_turn_id: turnId, p_status: "failed", p_assistant_client_id: null,
+      p_assistant_content: null, p_interrupted: false, p_error_code: "context_load",
+    });
+    return errorJson(500, "save_failed", "Your plan couldn't be loaded. Please try again.", true);
+  }
+
+  // History ends at the message being answered; an interrupted reply being
+  // regenerated (same assistant client id) is left out.
+  const cut = bundle.messages.findIndex((m) => m.id === userMessageId);
+  const history = (cut === -1 ? bundle.messages : bundle.messages.slice(0, cut + 1)).filter(
+    (m) => m.clientId !== assistantClientId,
+  );
+  const turns = selectRecentMessages(history, 12, 6000);
+  if (turns.length === 0 || turns[turns.length - 1].role !== "user") {
+    turns.push({ role: "user", text: redactSensitive(message).text });
+  }
+  const systemInstruction = buildSystemInstruction(
+    buildModelContext(bundle.event, bundle.tasks, computeProgress(bundle.event, bundle.tasks)),
+  );
+
+  const provider = createGeminiProvider({ apiKey: config.apiKey!, model: config.model! });
+  const upstream = new AbortController();
+  let clientGone = false;
+  let timedOut = false;
+  const onClientAbort = () => {
+    clientGone = true;
+    upstream.abort();
+  };
+  request.signal.addEventListener("abort", onClientAbort, { once: true });
+  if (request.signal.aborted) onClientAbort();
+
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let closed = false;
+      const send = (ev: AgentStreamEvent) => {
+        if (closed || clientGone) return;
+        try {
+          controller.enqueue(encoder.encode(`${JSON.stringify(ev)}\n`));
+        } catch {
+          closed = true;
+        }
+      };
+
+      const overall = setTimeout(() => {
+        timedOut = true;
+        upstream.abort();
+      }, config.requestTimeoutMs);
+      let firstToken: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+        timedOut = true;
+        upstream.abort();
+      }, config.firstTokenTimeoutMs);
+
+      const splitter = new StreamSplitter();
+      let failure: { code: AgentErrorCode; retryable: boolean; reason: string } | null = null;
+
+      send({ type: "start", turnId });
+      try {
+        const gen = provider.streamChat({
+          systemInstruction,
+          turns,
+          maxOutputTokens: config.maxOutputTokens,
+          signal: upstream.signal,
+        });
+        for await (const piece of gen) {
+          if (firstToken) {
+            clearTimeout(firstToken);
+            firstToken = null;
+          }
+          const visible = splitter.push(piece);
+          if (visible) send({ type: "delta", text: visible });
+        }
+      } catch (err) {
+        const code = err instanceof AiProviderError ? err.code : "network";
+        if (code === "aborted" || upstream.signal.aborted) {
+          failure = timedOut
+            ? { code: "timeout", retryable: true, reason: "timeout" }
+            : { code: "cancelled", retryable: true, reason: "cancelled" };
+        } else {
+          const mapped = mapProviderError(code);
+          failure = { ...mapped, reason: code };
+        }
+        // Operational signal only: a code, never content or provider text.
+        console.error(`[agent] turn_failed reason=${failure.reason}`);
+      } finally {
+        clearTimeout(overall);
+        if (firstToken) clearTimeout(firstToken);
+        request.signal.removeEventListener("abort", onClientAbort);
+      }
+
+      const end = splitter.finish();
+      if (end.tail) send({ type: "delta", text: end.tail });
+      const replyText = end.visibleText;
+
+      if (!failure && !replyText) failure = { code: "provider", retryable: true, reason: "empty" };
+
+      if (failure) {
+        // Keep any partial reply, marked interrupted, so Retry can replace it.
+        await server.rpc("planning_server_finish_ai_turn", {
+          p_user_id: user.id,
+          p_turn_id: turnId,
+          p_status: failure.code === "cancelled" ? "cancelled" : "failed",
+          p_assistant_client_id: replyText ? assistantClientId : null,
+          p_assistant_content: replyText || null,
+          p_interrupted: Boolean(replyText),
+          p_error_code: failure.reason.replace(/[^a-z_]/g, "").slice(0, 40) || "unknown",
+        });
+        if (failure.code !== "cancelled") {
+          send({
+            type: "error",
+            code: failure.code,
+            message: COPY[failure.code] ?? COPY.provider,
+            retryable: failure.retryable,
+            partial: Boolean(replyText),
+          });
+        }
+        if (!closed) {
+          closed = true;
+          try { controller.close(); } catch { /* already closed */ }
+        }
+        return;
+      }
+
+      // Save the reply first; only a database-confirmed save is reported.
+      const { data: assistantMessageId, error: finishError } = await server.rpc("planning_server_finish_ai_turn", {
+        p_user_id: user.id,
+        p_turn_id: turnId,
+        p_status: "completed",
+        p_assistant_client_id: assistantClientId,
+        p_assistant_content: replyText,
+        p_interrupted: false,
+        p_error_code: null,
+      });
+      if (finishError || typeof assistantMessageId !== "string") {
+        console.error("[agent] save_failed stage=finish");
+        send({ type: "error", code: "save_failed", message: COPY.save_failed, retryable: true, partial: true });
+        if (!closed) {
+          closed = true;
+          try { controller.close(); } catch { /* already closed */ }
+        }
+        return;
+      }
+
+      // Then the structured memory: validated, merged against the LATEST
+      // saved copy, applied once; one retry on a concurrent edit.
+      let memorySaved = true;
+      const update = parseAiUpdate(end.updateJson);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const latest = await loadEventBundle(supabase, user.id, eventId, 0);
+        if (!latest) {
+          memorySaved = false;
+          break;
+        }
+        const merged = mergeAiUpdate(latest.event, update, () => crypto.randomUUID());
+        const { error: applyError } = await server.rpc("planning_server_apply_ai_update", {
+          p_user_id: user.id,
+          p_turn_id: turnId,
+          p_expected_version: latest.event.version,
+          p_patch: merged.patch,
+          p_tasks: merged.tasks,
+        });
+        if (!applyError) break;
+        if (applyError.code !== "40001" || attempt === 1) {
+          memorySaved = false;
+          console.error(`[agent] memory_update_failed code=${applyError.code ?? "unknown"}`);
+          break;
+        }
+      }
+
+      const fresh = await loadEventBundle(supabase, user.id, eventId, 0);
+      send({
+        type: "done",
+        messageId: typeof assistantMessageId === "string" ? assistantMessageId : null,
+        clientId: assistantClientId,
+        event: fresh?.event ?? null,
+        tasks: fresh?.tasks ?? null,
+        memorySaved,
+        choices: update.choices.length ? update.choices : undefined,
+        planDraft: update.planDraft,
+      });
+      if (!closed) {
+        closed = true;
+        try { controller.close(); } catch { /* already closed */ }
+      }
+    },
+    cancel() {
+      clientGone = true;
+      upstream.abort();
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "X-Accel-Buffering": "no",
+      ...NO_STORE,
+    },
+  });
+}
