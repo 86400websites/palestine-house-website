@@ -146,6 +146,13 @@ export function PwHeader() {
           </nav>
 
           <div className="pw-header-actions">
+          <Link
+  href="https://palestine-house-darb-beta.vercel.app/my-events"
+  className="pw-planner-cta"
+  aria-label="Open Darb AI Event Planner Beta"
+>
+  Darb <span className="pw-darb-beta-badge">Beta</span>
+</Link>
             <Link
               href="/account"
               className="pw-header-action pw-header-action--account"
@@ -206,6 +213,15 @@ export function PwHeader() {
             );
           })}
         </nav>
+        <Link
+  href="https://palestine-house-darb-beta.vercel.app/my-events"
+  className="pw-planner-mobile"
+  aria-label="Open Darb AI Event Planner Beta"
+>
+  <span>Darb</span>
+  <span className="pw-darb-beta-badge">Beta</span>
+  <ArrowRight className="pw-icon" aria-hidden="true" />
+</Link>
         <Link href="/account" className="pw-mobile-panel-account">
           <span>{WORKSPACE_CHROME.account.label}</span>
           <ArrowRight className="pw-icon" aria-hidden="true" />
