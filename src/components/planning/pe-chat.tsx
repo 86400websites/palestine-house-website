@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { ArrowDown, ArrowUp, BookOpen, Check, Copy, Lightbulb, RotateCcw, Square } from "lucide-react";
-import { setAiConsentAction } from "@/lib/planning/actions";
+import { acceptCatalogueAction, setAiConsentAction } from "@/lib/planning/actions";
 import { streamAgentReply } from "@/lib/planning/agent-client";
 import { AI_CONSENT_POINTS, DARB_NAME } from "@/lib/planning/copy";
 import { StarMark } from "@/components/shared/ornament";
@@ -113,6 +113,7 @@ export function PeChat() {
           status: "complete",
           choices: result.choices,
           planDraft: result.planDraft,
+          catalogueMatches: result.catalogueMatches,
         }));
         if (result.event) setEvent(result.event);
         if (result.tasks) setTasks(result.tasks);
@@ -297,6 +298,11 @@ export function PeChat() {
               } />
             </li>
           )}
+          {!archived && !streaming && !!lastMessage?.catalogueMatches?.length && (
+            <li className="pe-msg pe-msg--note">
+              <CatalogueReview matches={lastMessage.catalogueMatches} onSaved={() => patchMessage(lastMessage.clientId, (m) => ({ ...m, catalogueMatches: undefined }))} />
+            </li>
+          )}
           {trailingUnanswered && (
             <li className="pe-msg pe-msg--note">
               <button type="button" className="pe-btn pe-btn--secondary pe-btn--small" onClick={() => retry(lastMessage)}>
@@ -428,6 +434,33 @@ export function PeChat() {
       </PeDialog>
     </div>
   );
+}
+
+function CatalogueReview({ matches, onSaved }: { matches: NonNullable<UiMessage["catalogueMatches"]>; onSaved: () => void }) {
+  const { event, applyBundle } = useWorkspace();
+  const { showToast } = usePwToast();
+  const [selected, setSelected] = React.useState<string[]>([]);
+  const [review, setReview] = React.useState(false);
+  const [reviewVersion, setReviewVersion] = React.useState<number | null>(null);
+  const [saving, setSaving] = React.useState(false);
+  return <section>
+    <h3>Verified Palestine House Program Library matches</h3>
+    <p>Catalogue matches are separate from general suggestions. Availability and rights must be confirmed.</p>
+    {matches.map((item) => <label key={item.id} className="block"><input type="checkbox" checked={selected.includes(item.id)} onChange={(e) => setSelected((previous) => e.target.checked ? [...previous, item.id] : previous.filter((id) => id !== item.id))} /> {item.title} — {item.category || item.collection}</label>)}
+    <button type="button" className="pe-btn pe-btn--secondary pe-btn--small" disabled={!selected.length} onClick={() => { setReviewVersion(event.version); setReview(true); }}>Review plan update</button>
+    <PeDialog open={review} onClose={() => { if (!saving) setReview(false); }} title="Review plan update">
+      <p>The selected verified resources will be added to the programme in your event plan.</p>
+      <ul>{matches.filter((item) => selected.includes(item.id)).map((item) => <li key={item.id}>{item.title}</li>)}</ul>
+      <button type="button" className="pe-btn pe-btn--primary" disabled={saving} onClick={async () => {
+        setSaving(true);
+        try {
+          const result = await acceptCatalogueAction(event.id, reviewVersion ?? 0, selected);
+          if (result.ok) { applyBundle(result.data); setReview(false); onSaved(); }
+          else showToast(result.error);
+        } finally { setSaving(false); }
+      }}>Save to event plan</button>
+    </PeDialog>
+  </section>;
 }
 
 function PlanDraftReview({ draft, onSaved }: { draft: PlanningEvent["plan"]; onSaved: () => void }) {

@@ -27,6 +27,7 @@ import type { SaveState } from "./pe-primitives";
 export type UiMessage = PlanningMessage & {
   choices?: readonly string[];
   planDraft?: PlanningEvent["plan"];
+  catalogueMatches?: { id: string; title: string; collection: string; category: string }[];
   ui?: "sending" | "streaming" | "failed";
   error?: string;
   retryable?: boolean;

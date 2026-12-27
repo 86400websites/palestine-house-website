@@ -163,6 +163,7 @@ export type AgentStreamEvent =
       memorySaved: boolean;
       choices?: string[];
       planDraft?: PlanningEvent["plan"];
+      catalogueMatches?: { id: string; title: string; collection: string; category: string }[];
       /* Set when the message had already been answered (a resend): the saved
          reply, so nothing is generated twice. */
       duplicate?: boolean;

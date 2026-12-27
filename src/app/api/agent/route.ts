@@ -7,6 +7,7 @@ import { createGeminiProvider, isValidModelName } from "@/lib/planning/ai/gemini
 import { AiProviderError, type AiProviderErrorCode } from "@/lib/planning/ai/provider";
 import { StreamSplitter } from "@/lib/planning/ai/stream-split";
 import { buildSystemInstruction } from "@/lib/planning/ai/system-instruction";
+import { catalogueContext, rankCatalogue, wantsCatalogue, type CatalogueItem } from "@/lib/planning/catalogue";
 import { buildModelContext, mergeAiUpdate, selectRecentMessages } from "@/lib/planning/memory";
 import { computeProgress } from "@/lib/planning/progress";
 import { getPlanningSession, isUuid, loadEventBundle, readServerAiConfig } from "@/lib/planning/queries";
@@ -260,9 +261,20 @@ export async function POST(request: NextRequest) {
   if (turns.length === 0 || turns[turns.length - 1].role !== "user") {
     turns.push({ role: "user", text: redactSensitive(message).text });
   }
+  // The curated TEST projection is optional. Failure leaves ordinary planning
+  // available; the full Program member RPC is never used for model context.
+  let matches: CatalogueItem[] = [];
+  if (wantsCatalogue(message)) {
+    try {
+      const result = await server.rpc("darb_ai_catalogue_read");
+      if (!result.error) matches = rankCatalogue(message, result.data);
+    } catch {
+      // No catalogue data is required for a normal assistant turn.
+    }
+  }
   const systemInstruction = buildSystemInstruction(
     buildModelContext(bundle.event, bundle.tasks, computeProgress(bundle.event, bundle.tasks)),
-  );
+  ) + catalogueContext(matches);
 
   const provider = createGeminiProvider({ apiKey: config.apiKey!, model: config.model! });
   const upstream = new AbortController();
@@ -423,6 +435,7 @@ export async function POST(request: NextRequest) {
         memorySaved,
         choices: update.choices.length ? update.choices : undefined,
         planDraft: update.planDraft,
+        catalogueMatches: matches.map(({ id, title, collection, category }) => ({ id, title, collection, category })),
       });
       if (!closed) {
         closed = true;

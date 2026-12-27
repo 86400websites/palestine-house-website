@@ -7,6 +7,18 @@ import { mergeAiUpdate } from "../../src/lib/planning/memory";
 import { buildPlanWord } from "../../src/lib/planning/plan-word";
 import { makeEvent, task } from "./planning-fixtures";
 
+test("accepted catalogue text appears in both Word languages; unsaved suggestions do not", async () => {
+  const accepted = "Palestine House Program Library: Olive film (films). Availability and rights to be confirmed.";
+  const saved = makeEvent({ plan: { programme: accepted } });
+  const unsaved = makeEvent({ plan: {} });
+  for (const language of ["en", "ar"] as const) {
+    const output = await mammoth.extractRawText({ buffer: buildPlanWord(saved, [], new Date("2026-12-22"), language) });
+    const before = await mammoth.extractRawText({ buffer: buildPlanWord(unsaved, [], new Date("2026-12-22"), language) });
+    assert.match(output.value, /Olive film/);
+    assert.doesNotMatch(before.value, /Olive film/);
+  }
+});
+
 test("Word opens as editable text, with Arabic direction and saved decisions only", async () => {
   const title = "أمسية أفلام فلسطينية";
   const programme = "عرض قصير ثم نقاش & أسئلة <مختارة>";

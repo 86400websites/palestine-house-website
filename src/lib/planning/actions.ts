@@ -5,6 +5,8 @@ import { z } from "zod";
 import { AI_CONSENT_VERSION } from "./ai/config";
 import { findQuestion, parseGuidedAnswer } from "./guided";
 import { getPlanningSession, isUuid, loadEventBundle } from "./queries";
+import { createServiceClient } from "@/lib/supabase/service";
+import { selectCatalogueIds } from "./catalogue";
 import { PLAN_SECTION_KEYS, STAGE_KEYS } from "./stages";
 import type { ActionErrorCode, ActionResult, EventBundle, EventPatch } from "./types";
 
@@ -223,6 +225,31 @@ export async function updateEventAction(
   const bundle = await loadEventBundle(supabase, userId, eventId, 0);
   revalidateLists(eventId);
   return { ok: true, data: { version: row.version, bundle } };
+}
+
+/* Re-read approved catalogue metadata at save time. No client-supplied title
+   is accepted and the owner's event/version are checked under session RLS. */
+export async function acceptCatalogueAction(eventId: string, expectedVersion: number, ids: string[]): Promise<ActionResult<EventBundle>> {
+  if (!isUuid(eventId) || !Number.isInteger(expectedVersion) || expectedVersion < 1 || !Array.isArray(ids) || ids.length < 1 || ids.length > 3 || !ids.every(isUuid) || new Set(ids).size !== ids.length) return fail("invalid");
+  const auth = await session();
+  if ("error" in auth) return auth.error;
+  const { supabase, userId } = auth.s;
+  const bundle = await loadEventBundle(supabase, userId, eventId, 0);
+  if (!bundle || bundle.event.status === "archived") return fail("auth");
+  if (bundle.event.version !== expectedVersion) return fail("conflict");
+  const server = createServiceClient();
+  if (!server) return fail("unknown");
+  const { data, error } = await server.rpc("darb_ai_catalogue_read");
+  if (error || !Array.isArray(data)) return fail("unknown");
+  const selected = selectCatalogueIds(ids, data);
+  if (!selected) return fail("invalid", "A selected resource is no longer available. Please review again.");
+  const lines = selected.map((item) => `Palestine House Program Library: ${item.title} (${item.collection}). Availability and rights to be confirmed.`);
+  const programme = [bundle.event.plan.programme, ...lines].filter(Boolean).join("\n");
+  if (programme.length > 6000) return fail("limit");
+  const result = await updateEventAction(eventId, expectedVersion, { plan: { programme } });
+  if (!result.ok) return result;
+  if (!result.data.bundle) return fail("unknown");
+  return { ok: true, data: result.data.bundle };
 }
 
 /* Re-read an event (after a conflict, or to refresh after streaming). */
