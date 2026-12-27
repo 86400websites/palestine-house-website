@@ -68,7 +68,7 @@ const OVERLAY_ROUTES: string[] = [
   "/bring-ph",
 ];
 
-export function SiteHeader() {
+export function SiteHeader({ darbBeta = false }: { darbBeta?: boolean }) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [authed, setAuthed] = React.useState<boolean | null>(null);
@@ -153,6 +153,7 @@ export function SiteHeader() {
               </TooltipContent>
             </Tooltip>
           ))}
+          {darbBeta && <Link className="phx-nav-link" href="/darb-beta">AI Event Planner <span className="pe-beta-badge">Beta</span></Link>}
         </nav>
 
         <div className="phx-actions">
@@ -212,6 +213,9 @@ export function SiteHeader() {
                         <span className="phx-mobile-sub">{l.tipShort}</span>
                       </Link>
                     ))}
+                    {darbBeta && <Link className="phx-mobile-link" href="/darb-beta" onClick={() => setMobileOpen(false)}>
+                      <span className="phx-mobile-label">AI Event Planner <span className="pe-beta-badge">Beta</span></span>
+                    </Link>}
                     {authed ? (
                       <form
                         action={signOutAction}

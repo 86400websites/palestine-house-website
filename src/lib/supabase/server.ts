@@ -1,4 +1,5 @@
 import { createServerClient } from "@supabase/ssr";
+import { betaPolicy } from "@/lib/planning/beta";
 import { cookies } from "next/headers";
 
 /* Server Supabase client (@supabase/ssr) for Server Components, Route
@@ -9,6 +10,8 @@ import { cookies } from "next/headers";
    when this client is created inside a Server Component (where cookies are
    read-only). */
 export async function createClient() {
+  const policy = betaPolicy();
+  if (policy.beta && !policy.ready) throw new Error("Darb Beta Supabase configuration is unavailable.");
   const cookieStore = await cookies();
 
   return createServerClient(

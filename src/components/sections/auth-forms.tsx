@@ -47,7 +47,7 @@ function AuthField({
   );
 }
 
-export function LoginForm({ next }: { next?: string }) {
+export function LoginForm({ next, beta = false }: { next?: string; beta?: boolean }) {
   const [state, formAction, pending] = React.useActionState<
     LoginState,
     FormData
@@ -61,7 +61,7 @@ export function LoginForm({ next }: { next?: string }) {
     <>
       <h1>Welcome back.</h1>
       <p className="auth-sub">
-        Sign in to the Palestine House community platform.
+        {beta ? "Sign in with your invited Palestine House Beta account." : "Sign in to the Palestine House community platform."}
       </p>
       <form className="auth-form" action={formAction} noValidate>
         {next ? <input type="hidden" name="next" value={next} /> : null}
@@ -97,7 +97,7 @@ export function LoginForm({ next }: { next?: string }) {
         </Button>
       </form>
       <p className="auth-foot">
-        New here? <Link href="/apply">Apply to Join</Link>
+        {beta ? <Link href="/darb-beta">Back to Darb Beta</Link> : <>New here? <Link href="/apply">Apply to Join</Link></>}
       </p>
     </>
   );

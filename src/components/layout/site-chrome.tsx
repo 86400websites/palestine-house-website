@@ -31,6 +31,8 @@ const GATED_PREFIXES = [
   "/program",
   "/support",
   "/account",
+  /* EP1 — the private event-planning workspace (My Events). */
+  "/my-events",
   // admin
   "/admin",
 ];
@@ -45,13 +47,16 @@ export function SiteChrome({
   header,
   footer,
   children,
+  beta,
 }: {
   header: ReactNode;
   footer: ReactNode;
   children: ReactNode;
+  beta?: boolean;
 }) {
   const pathname = usePathname() ?? "";
   if (isGated(pathname)) return <>{children}</>;
+  if (beta) return <main id="main-content">{children}</main>;
 
   return (
     <div className="ph-page">

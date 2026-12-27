@@ -29,6 +29,8 @@
 /* Workspace v2 (PP2) — fully scoped to `.pw-root`; imported last so it wins
    ties against the legacy workspace rules it will replace at PP5. */
 @import "./workspace-v2.css";
+/* EP1 — Event Planning Assistant + My Events, scoped under .pw-root like the v2 layer. */
+@import "./planning.css";
 
 /* ---------------------------------------------------------------------------
    Palestine House — design system foundation (Sprint 0.1).
