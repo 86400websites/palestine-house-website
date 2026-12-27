@@ -3435,3 +3435,70 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* Darb Beta navigation link */
+
+.pw-root :is(.pw-planner-cta, .pw-planner-mobile) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 42px;
+  padding: 6px 15px;
+  border-radius: 999px;
+  background: #98663c;
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 750;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background-color 0.18s ease;
+}
+
+.pw-root :is(.pw-planner-cta, .pw-planner-mobile):hover {
+  background: #754a29;
+}
+
+.pw-root .pw-darb-beta-badge {
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.pw-root .pw-planner-mobile {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  margin-top: 8px;
+  padding: 12px;
+  border-radius: 9px;
+}
+
+.pw-root .pw-planner-mobile svg:last-child {
+  margin-inline-start: auto;
+}
+
+.pw-root .pw-mobile-panel:has(.pw-planner-mobile) {
+  max-height: calc(100dvh - var(--pw-header-h) - 18px);
+  overflow-y: auto;
+}
+
+@media (max-width: 1220px) {
+  .pw-root .pw-header:has(.pw-planner-cta) .pw-nav {
+    display: none;
+  }
+
+  .pw-root .pw-header:has(.pw-planner-cta) .pw-menu-button {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 580px) {
+  .pw-root .pw-planner-cta {
+    display: none;
+  }
+}
