@@ -56,6 +56,13 @@ export function validateReplyChoices(value: unknown): string[] {
   return choices;
 }
 
+/* Choices must answer a visible, final question; otherwise keep the prose and
+   discard the buttons rather than showing an unexplained decision menu. */
+export function choicesForReply(reply: string, choices: string[]): string[] {
+  const lastLine = reply.trim().split(/\r?\n/).map((line) => line.trim()).filter(Boolean).at(-1) ?? "";
+  return /[?؟]["'”’*\s]*$/u.test(lastLine) ? choices : [];
+}
+
 const TEXT_LIMITS: Partial<Record<FactKey, number>> = {
   title: 120,
   category: 80,

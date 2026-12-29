@@ -67,6 +67,33 @@ test("legacy and malformed choice data do not discard the completed reply", asyn
   }
 });
 
+test("a recovered duplicate reply preserves the durable-draft signal without another request", async () => {
+  let calls = 0;
+  const result = await streamAgentReply({
+    ...ids, message: "Show my plan", signal: new AbortController().signal, onDelta: () => {},
+    fetchImpl: async () => {
+      calls += 1;
+      return ndjson([{ type: "done", duplicate: true, draftStored: true, reply: "Saved reply", memorySaved: true }]);
+    },
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.type, "done");
+  assert.equal(result.type === "done" && result.draftStored, true);
+  assert.equal(result.type === "done" && result.reply, "Saved reply");
+});
+
+test("temporary draft retains the event version from generation", async () => {
+  const result = await streamAgentReply({
+    ...ids, message: "Update the programme", signal: new AbortController().signal, onDelta: () => {},
+    fetchImpl: async () => ndjson([{ type: "done", memorySaved: true, planDraft: { programme: "Shared tables" }, planDraftBaseVersion: 7 }]),
+  });
+  assert.equal(result.type, "done");
+  if (result.type === "done") {
+    assert.equal(result.planDraftBaseVersion, 7);
+    assert.equal(result.planDraft?.programme, "Shared tables");
+  }
+});
+
 test("a JSON error response is passed through", async () => {
   const res = await streamAgentReply({
     ...ids,

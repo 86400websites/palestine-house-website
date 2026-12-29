@@ -5,6 +5,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Check, Copy, Download, Plus, Printer, Trash2, X } from "lucide-react";
 import { COMMON_CURRENCIES } from "@/lib/planning/guided";
+import { removeCatalogueAction, transitionDecisionAction } from "@/lib/planning/actions";
+import { analyseBudget, analyseSchedule, budgetPerAttendee, scheduleWarning } from "@/lib/planning/calculations";
+import { formatMoney } from "@/lib/planning/format";
 import { buildPlanText, planFileName } from "@/lib/planning/plan-text";
 import {
   FACT_LABELS,
@@ -20,7 +23,7 @@ import { usePwToast } from "@/components/workspace-v2/pw-toast";
 import { useDraft, useWorkspace, WorkspaceProvider } from "./pe-workspace-context";
 import { ProposalList } from "./pe-glance";
 import { DeleteDialog } from "./pe-events-list";
-import { newClientId, PeSaveStatus } from "./pe-primitives";
+import { newClientId, PeDialog, PeSaveStatus } from "./pe-primitives";
 
 /* Event Plan (EP1): the structured plan, editable independently from the
    conversation. Fields save on blur (and plan sections after a pause), each
@@ -175,6 +178,7 @@ export function PePlanView({ onDeleted }: { onDeleted: () => void }) {
         </div>
       </fieldset>
 
+      <AcceptedResourcesCard />
       <DecisionsCard />
       <QuestionsCard />
 
@@ -192,6 +196,25 @@ export function PePlanView({ onDeleted }: { onDeleted: () => void }) {
       <DeleteDialog event={deleting ? event : null} onClose={() => setDeleting(false)} onDeleted={() => onDeleted()} />
     </div>
   );
+}
+
+function AcceptedResourcesCard() {
+  const { event, applyBundle } = useWorkspace();
+  const { showToast } = usePwToast();
+  const [busy, setBusy] = React.useState(false);
+  return <section className="pe-card"><h3 className="pe-card-title">Accepted Program Library resources</h3>
+    {event.acceptedResources === undefined ? <p>Resource storage is unavailable. Previously saved resources cannot be shown.</p> :
+      event.acceptedResources.length === 0 ? <p>None selected.</p> : <ul>{event.acceptedResources.map((item) => <li key={item.id}>
+        <span dir="auto">{item.title} — {item.category || item.collection}</span>{" "}
+        <button type="button" className="pe-link-button" disabled={busy} onClick={async () => {
+          setBusy(true);
+          try { const result = await removeCatalogueAction(event.id, event.version, item.id); if (result.ok) { applyBundle(result.data); showToast("Resource removed from the plan."); } else showToast(result.error); }
+          finally { setBusy(false); }
+        }}>Remove</button>
+      </li>)}</ul>}
+    <p className="pe-muted pe-small">Recheck current approval, availability, expertise and rights.</p>
+    {event.plan.programme?.includes("Palestine House Program Library:") && <p role="status">Older resource notes remain in the programme. Review them manually before changing the schedule; their identities have not been inferred.</p>}
+  </section>;
 }
 
 function SourceTag({ field }: { field: FactKey }) {
@@ -299,6 +322,7 @@ function StageField() {
 
 function BudgetField() {
   const { event, save } = useWorkspace();
+  const perAttendee = budgetPerAttendee(event.budgetAmount, event.expectedAttendance);
   const savedAmount = event.budgetAmount === null ? "" : String(event.budgetAmount);
   const [amount, setAmount, dirty, clean] = useDraft(savedAmount);
 
@@ -308,7 +332,6 @@ function BudgetField() {
     const n = amount.trim() === "" ? null : Number(amount);
     if (n !== null && (!Number.isFinite(n) || n < 0)) return;
     const patch: EventPatch = { budget_amount: n };
-    if (n !== null && !event.currency) patch.currency = "GBP";
     if (await save(patch)) clean();
   }
 
@@ -348,6 +371,7 @@ function BudgetField() {
           ))}
         </select>
       </div>
+      {perAttendee !== null && event.currency && <p>Total budget per attendee: {formatMoney(perAttendee, event.currency)}.</p>}
     </div>
   );
 }
@@ -358,6 +382,7 @@ function PlanSectionField({ section, wide }: { section: PlanSectionKey; wide?: b
   const [draft, setDraft, dirty, clean] = useDraft(saved);
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const id = `pe-s-${section}`;
+  const budget = section === "budget_breakdown" ? analyseBudget(draft, event.currency, event.budgetAmount) : null;
 
   const commit = React.useCallback(
     async (text: string) => {
@@ -394,13 +419,33 @@ function PlanSectionField({ section, wide }: { section: PlanSectionKey; wide?: b
           if (dirty) void commit(draft);
         }}
       />
+      {(section === "event_day" || (section === "programme" && !event.plan.event_day?.trim())) && scheduleWarning(analyseSchedule(draft, event.startTime, event.endTime)) && <p role="status">{scheduleWarning(analyseSchedule(draft, event.startTime, event.endTime))}</p>}
+      {budget && <p role="status">Total listed costs: {formatMoney(budget.total, event.currency)}{budget.estimated ? " (includes estimates)" : ""}. {budget.remaining !== null ? `Remaining balance: ${formatMoney(budget.remaining, event.currency)}. ` : ""}Unknown costs are not included.</p>}
     </div>
   );
 }
 
 function DecisionsCard() {
-  const { event, save } = useWorkspace();
+  const { event, save, decisionHistory, applyBundle } = useWorkspace();
+  const { showToast } = usePwToast();
   const [text, setText] = React.useState("");
+  const [transition, setTransition] = React.useState<PlanningEvent["decisions"][number] | null>(null);
+  const [replacement, setReplacement] = React.useState("");
+  const [attendance, setAttendance] = React.useState("");
+  const [transitionVersion, setTransitionVersion] = React.useState(0);
+  const [saving, setSaving] = React.useState(false);
+
+  async function changeDecision(withdraw: boolean) {
+    if (!transition) return;
+    const guests = attendance.trim() ? Number(attendance) : null;
+    setSaving(true);
+    try {
+      const confirmedText = guests === null ? replacement : `Expected attendance: ${guests} guests`;
+      const result = await transitionDecisionAction(event.id, transitionVersion, transition.id, withdraw ? null : confirmedText, withdraw ? null : guests);
+      if (result.ok) { applyBundle(result.data); setTransition(null); showToast(withdraw ? "Decision withdrawn." : "Decision updated and previous decision preserved."); }
+      else showToast(result.error);
+    } finally { setSaving(false); }
+  }
 
   const update = (decisions: PlanningEvent["decisions"]) => void save({ decisions });
 
@@ -429,18 +474,34 @@ function DecisionsCard() {
                   <Check size={13} aria-hidden="true" /> Confirm
                 </button>
               )}
-              <button
+              {d.status === "confirmed" && decisionHistory !== null && <button type="button" className="pe-link-button" onClick={() => { setTransition(d); setReplacement(""); setAttendance(""); setTransitionVersion(event.version); }}>Change or withdraw</button>}
+              {d.status === "suggested" && <button
                 type="button"
                 className="pe-icon-button pe-icon-button--small"
                 aria-label={`Remove “${d.text}”`}
                 onClick={() => update(event.decisions.filter((x) => x.id !== d.id))}
               >
                 <X size={14} aria-hidden="true" />
-              </button>
+              </button>}
             </span>
           </li>
         ))}
       </ul>
+      {decisionHistory === null && <p className="pe-muted pe-small">Decision history is unavailable. Confirmed decisions cannot be changed here until it is available.</p>}
+      {!!decisionHistory?.length && <details><summary>Previous decisions</summary><ul>{decisionHistory.map((item) => <li key={item.id} dir="auto">{item.decision.text} — {item.disposition}</li>)}</ul></details>}
+      <PeDialog open={transition !== null} onClose={() => { if (!saving) setTransition(null); }} title="Change or withdraw decision">
+        <p>Current decision: {transition?.text}</p>
+        <label htmlFor="pe-decision-replacement">Replacement decision</label>
+        <textarea id="pe-decision-replacement" className="pe-input" dir="auto" maxLength={500} disabled={Boolean(attendance.trim())} value={replacement} onChange={(e) => setReplacement(e.target.value)} />
+        <label htmlFor="pe-decision-attendance">Also update expected attendance (optional)</label>
+        <input id="pe-decision-attendance" className="pe-input" type="number" inputMode="numeric" min={1} max={100000} value={attendance} onChange={(e) => setAttendance(e.target.value)} />
+        <p>The previous decision stays in history. {attendance.trim() ? `Attendance will be saved as: Expected attendance: ${attendance} guests.` : "Enter attendance to save a standard attendance decision instead of replacement text."}</p>
+        <div className="pe-dialog-actions">
+          <button type="button" className="pe-btn pe-btn--secondary" disabled={saving} onClick={() => setTransition(null)}>Cancel</button>
+          <button type="button" className="pe-btn pe-btn--secondary" disabled={saving} onClick={() => void changeDecision(true)}>Withdraw decision</button>
+          <button type="button" className="pe-btn pe-btn--primary" disabled={saving || (attendance.trim() ? !Number.isInteger(Number(attendance)) || Number(attendance) < 1 || Number(attendance) > 100000 : !replacement.trim())} onClick={() => void changeDecision(false)}>Save change</button>
+        </div>
+      </PeDialog>
       <form
         className="pe-inline-add"
         onSubmit={(e) => {

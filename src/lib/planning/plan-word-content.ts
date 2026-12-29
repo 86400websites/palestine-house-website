@@ -1,4 +1,5 @@
 import { isRtlText } from "./format";
+import { analyseBudget, analyseSchedule, budgetPerAttendee } from "./calculations";
 import type { EventStatus, PlanningEvent, PlanningTask } from "./types";
 
 const copy = {
@@ -16,6 +17,7 @@ const copy = {
     confirmed: "Confirmed", lineTotal: "Total of listed costs", scheduled: "Total scheduled minutes",
     estimateNote: "The listed total includes estimates.", overBudget: "The listed costs exceed the saved budget by",
     timeMismatch: "Scheduled activities exceed the event time window. Review the timings before sharing.",
+    timeGap: "Minutes not yet scheduled:", timeOverlap: "Schedule slots overlap by minutes:", invalidSchedule: "Schedule durations could not be validated. Review each row.", start: "Start", end: "End", perAttendee: "Total budget per attendee", remaining: "Remaining budget after listed costs (unknown costs excluded):",
     due: "Due",
     missingDate: "Confirm the event date.", missingVenue: "Confirm the venue or location.",
     missingCurrency: "Confirm the budget currency.", missingBudget: "Confirm the budget limit.",
@@ -36,6 +38,7 @@ const copy = {
     confirmed: "مؤكد", lineTotal: "إجمالي البنود المدرجة", scheduled: "إجمالي الدقائق المجدولة",
     estimateNote: "يشمل الإجمالي المدرج تكاليف تقديرية.", overBudget: "تتجاوز التكاليف المدرجة سقف الميزانية بمقدار",
     timeMismatch: "تتجاوز مدة الأنشطة الوقت المخصص للفعالية. راجع التوقيت قبل مشاركة الخطة.",
+    timeGap: "الدقائق غير المجدولة بعد:", timeOverlap: "دقائق تداخل الأنشطة:", invalidSchedule: "تعذر التحقق من مدد الجدول. راجع كل بند.", start: "البداية", end: "النهاية", perAttendee: "إجمالي الميزانية لكل شخص", remaining: "الميزانية المتبقية بعد التكاليف المدرجة (لا تشمل التكاليف المجهولة):",
     due: "الموعد النهائي",
     missingDate: "تأكيد تاريخ الفعالية.", missingVenue: "تأكيد مكان الفعالية أو موقعها.",
     missingCurrency: "تأكيد عملة الميزانية.", missingBudget: "تأكيد سقف الميزانية.",
@@ -64,56 +67,34 @@ function rowsOf<T>(value: string | undefined, parse: (parts: string[]) => T | nu
   return rows.length > 0 && rows.every((row) => row !== null) ? rows as T[] : null;
 }
 
-function clockMinutes(value: string | null): number | null {
-  const time = /^([01]\d|2[0-3]):([0-5]\d)(?::\d\d)?$/.exec(value ?? "");
-  return time ? Number(time[1]) * 60 + Number(time[2]) : null;
-}
-
 function scheduleTable(value: string | undefined, t: Words, event: PlanningEvent): Pick<Section, "table" | "lines"> {
-  const rows = rowsOf(value, ([label, minutes, ...extra]) =>
-    label && /^\d{1,4}$/.test(minutes ?? "") && !extra.length && Number(minutes) > 0
-      ? { label, minutes: Number(minutes) } : null);
-  if (!rows) return { lines: value ? [value] : [] };
-
-  const total = rows.reduce((sum, row) => sum + row.minutes, 0);
-  const start = clockMinutes(event.startTime);
-  const end = clockMinutes(event.endTime);
-  const available = start === null || end === null || start === end ? null : (end - start + 1440) % 1440;
+  const analysis = analyseSchedule(value, event.startTime, event.endTime);
+  if (analysis.kind !== "structured") return { lines: [...(value ? [value] : []), ...(analysis.kind === "invalid" ? [t.invalidSchedule] : [])] };
+  const timed = analysis.rows[0]?.start !== null;
   return {
     table: {
-      headings: [t.activity, t.duration], widths: [78, 22], numericColumn: 1,
-      rows: rows.map(({ label, minutes }) => [label, String(minutes)]),
-      totals: [t.scheduled, String(total)],
+      headings: timed ? [t.activity, t.duration, t.start, t.end] : [t.activity, t.duration], widths: timed ? [40, 20, 20, 20] : [78, 22], numericColumn: 1,
+      rows: analysis.rows.map(({ label, minutes, start, end }) => timed ? [label, String(minutes), start ?? "", end ?? ""] : [label, String(minutes)]),
+      totals: timed ? [t.scheduled, String(analysis.total), "", ""] : [t.scheduled, String(analysis.total)],
     },
-    lines: available !== null && total > available ? [t.timeMismatch] : [],
+    lines: [ ...(analysis.overlapMinutes > 0 ? [`${t.timeOverlap} ${analysis.overlapMinutes}`] : []), ...(analysis.outsideMinutes > 0 ? [t.timeMismatch] : []), ...(analysis.difference !== null && analysis.difference > 0 ? [`${t.timeGap} ${analysis.difference}`] : []) ],
   };
 }
 
 function budgetTable(value: string | undefined, event: PlanningEvent, t: Words): Pick<Section, "table" | "lines"> {
   if (!event.currency || !/^[A-Z]{3}$/.test(event.currency)) return { lines: value ? [value] : [] };
   const money = new Intl.NumberFormat("en-GB", { style: "currency", currency: event.currency, currencyDisplay: "code" });
-  const digits = money.resolvedOptions().maximumFractionDigits ?? 2;
-  const scale = 10 ** digits;
-  const rows = rowsOf(value, ([label, amount, status, ...extra]) => {
-    const decimal = /^(\d{1,10})(?:\.(\d{1,3}))?$/.exec(amount ?? "");
-    if (!label || !decimal || extra.length || (status && status !== "estimate" && status !== "confirmed")) return null;
-    const fraction = decimal[2] ?? "";
-    if (fraction.length > digits) return null;
-    const minor = Number(decimal[1]) * scale + Number(fraction.padEnd(digits, "0"));
-    return { label, minor, estimate: status !== "confirmed" };
-  });
-  if (!rows) return { lines: value ? [value] : [] };
-
-  const total = rows.reduce((sum, row) => sum + row.minor, 0);
-  const limit = event.budgetAmount === null ? null : Math.round(event.budgetAmount * scale);
+  const result = analyseBudget(value, event.currency, event.budgetAmount);
+  if (!result) return { lines: value ? [value] : [] };
   const lines: string[] = [];
-  if (rows.some((row) => row.estimate)) lines.push(t.estimateNote);
-  if (limit !== null && total > limit) lines.push(t.overBudget + " " + money.format((total - limit) / scale) + ".");
+  if (result.estimated) lines.push(t.estimateNote);
+  if (result.remaining !== null && result.remaining < 0) lines.push(t.overBudget + " " + money.format(-result.remaining) + ".");
+  else if (result.remaining !== null) lines.push(t.remaining + " " + money.format(result.remaining));
   return {
     table: {
       headings: [t.lineItem, t.amount, t.status], widths: [57, 23, 20], numericColumn: 1,
-      rows: rows.map(({ label, minor, estimate }) => [label, money.format(minor / scale), estimate ? t.estimate : t.confirmed]),
-      totals: [t.lineTotal, money.format(total / scale), ""],
+      rows: result.rows.map(({ label, amount, status }) => [label, money.format(amount), status === "estimate" ? t.estimate : t.confirmed]),
+      totals: [t.lineTotal, money.format(result.total), ""],
     },
     lines,
   };
@@ -136,6 +117,10 @@ export function buildWordContent(event: PlanningEvent, tasks: readonly PlanningT
     [t.location, [...new Set([event.venue, event.location].filter(Boolean))].join(language === "ar" ? "، " : ", ")],
     [t.budget, event.budgetAmount === null ? "" : [event.currency, event.budgetAmount.toLocaleString("en-GB")].filter(Boolean).join(" ")],
   ].filter((entry): entry is [string, string] => Boolean(entry[1]?.trim()));
+  const perAttendee = budgetPerAttendee(event.budgetAmount, event.expectedAttendance);
+  if (perAttendee !== null && event.currency && /^[A-Z]{3}$/.test(event.currency)) {
+    summary.push([t.perAttendee, new Intl.NumberFormat("en-GB", { style: "currency", currency: event.currency }).format(perAttendee)]);
+  }
 
   const sections: Section[] = [];
   const add = (label: string, ...lines: (string | null | undefined)[]) => {
@@ -146,7 +131,9 @@ export function buildWordContent(event: PlanningEvent, tasks: readonly PlanningT
   add(t.purpose, event.purpose);
   add(t.audience, event.audience, event.languages && t.languages + " — " + event.languages,
     event.accessibility && t.accessibility + " — " + event.accessibility);
-  add(t.programme, event.plan.programme);
+  const programmeSchedule = !event.plan.event_day?.trim() && analyseSchedule(event.plan.programme, event.startTime, event.endTime).kind === "structured";
+  if (programmeSchedule) sections.push({ label: t.programme, ...scheduleTable(event.plan.programme, t, event) });
+  else add(t.programme, event.plan.programme);
   if (event.plan.event_day?.trim()) sections.push({ label: t.schedule, ...scheduleTable(event.plan.event_day, t, event) });
   if (event.plan.budget_breakdown?.trim()) sections.push({ label: t.budgetSection, ...budgetTable(event.plan.budget_breakdown, event, t) });
   const team = rowsOf(event.plan.team, ([role, responsibility, ...extra]) =>
@@ -155,6 +142,8 @@ export function buildWordContent(event: PlanningEvent, tasks: readonly PlanningT
   else add(t.team, event.plan.team);
   add(t.logistics, event.plan.logistics);
   add(t.notes, event.plan.notes);
+  if (event.acceptedResources?.length) add(language === "ar" ? "موارد مكتبة البرامج المختارة" : "Accepted Program Library resources", ...event.acceptedResources.map((r) => `${r.title} — ${r.category || r.collection}`), language === "ar" ? "يجب إعادة تأكيد الموافقة والتوفر والخبرة والحقوق." : "Recheck current approval, availability, expertise and rights.");
+  if (event.acceptedResources === undefined) add(language === "ar" ? "موارد المكتبة" : "Program Library resources", language === "ar" ? "تعذر تحميل الموارد المختارة." : "Accepted resources could not be loaded.");
   add(t.promotion, event.plan.promotion);
   add(t.evaluation, event.plan.evaluation);
   const decisions = event.decisions.filter((d) => d.status === "confirmed").map((d) => d.text);

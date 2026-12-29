@@ -10,6 +10,8 @@ import type {
   PlanningEvent,
   PlanningMessage,
   PlanningTask,
+  PendingPlanDraft,
+  DecisionHistory,
 } from "@/lib/planning/types";
 import { usePwToast } from "@/components/workspace-v2/pw-toast";
 import type { SaveState } from "./pe-primitives";
@@ -27,6 +29,7 @@ import type { SaveState } from "./pe-primitives";
 export type UiMessage = PlanningMessage & {
   choices?: readonly string[];
   planDraft?: PlanningEvent["plan"];
+  planDraftBaseVersion?: number;
   catalogueMatches?: { id: string; title: string; collection: string; category: string }[];
   ui?: "sending" | "streaming" | "failed";
   error?: string;
@@ -40,6 +43,8 @@ type Ctx = {
   event: PlanningEvent;
   tasks: PlanningTask[];
   messages: UiMessage[];
+  pendingDrafts: PendingPlanDraft[];
+  decisionHistory: DecisionHistory[] | null;
   hasOlderMessages: boolean;
   progress: PlanProgress;
   ai: AiAvailability;
@@ -50,7 +55,7 @@ type Ctx = {
   setAi: React.Dispatch<React.SetStateAction<AiAvailability>>;
   applyBundle: (b: EventBundle, opts?: { messages?: boolean }) => void;
   save: (patch: EventPatch) => Promise<boolean>;
-  reload: () => Promise<void>;
+  reload: (requireDrafts?: boolean) => Promise<boolean>;
   setSaveState: (s: SaveState) => void;
 };
 
@@ -113,6 +118,8 @@ export function WorkspaceProvider({
   const [event, setEventState] = React.useState(initial.event);
   const [tasks, setTasks] = React.useState(initial.tasks);
   const [messages, setMessages] = React.useState<UiMessage[]>(initial.messages);
+  const [pendingDrafts, setPendingDrafts] = React.useState<PendingPlanDraft[]>(initial.pendingDrafts ?? []);
+  const [decisionHistory, setDecisionHistory] = React.useState<DecisionHistory[] | null>(initial.decisionHistory ?? null);
   const [hasOlderMessages, setHasOlder] = React.useState(initial.hasOlderMessages);
   const [ai, setAi] = React.useState(initialAi);
   const [saveState, setSaveState] = React.useState<SaveState>({ status: "idle" });
@@ -132,6 +139,8 @@ export function WorkspaceProvider({
       eventRef.current = b.event;
       setEventState(b.event);
       setTasks(b.tasks);
+      if (b.pendingDrafts) setPendingDrafts(b.pendingDrafts);
+      if (b.decisionHistory) setDecisionHistory(b.decisionHistory);
       if (opts.messages) {
         setMessages(b.messages);
         setHasOlder(b.hasOlderMessages);
@@ -140,9 +149,10 @@ export function WorkspaceProvider({
     [],
   );
 
-  const reload = React.useCallback(async () => {
+  const reload = React.useCallback(async (requireDrafts = false) => {
     const res = await reloadEventAction(eventRef.current.id);
-    if (res.ok) applyBundle(res.data);
+    if (res.ok) { applyBundle(res.data); return !requireDrafts || res.data.pendingDrafts !== undefined; }
+    return false;
   }, [applyBundle]);
 
   const save = React.useCallback(
@@ -190,6 +200,8 @@ export function WorkspaceProvider({
       event,
       tasks,
       messages,
+      pendingDrafts,
+      decisionHistory,
       hasOlderMessages,
       progress,
       ai,
@@ -203,7 +215,7 @@ export function WorkspaceProvider({
       reload,
       setSaveState,
     }),
-    [event, tasks, messages, hasOlderMessages, progress, ai, saveState, setEvent, applyBundle, save, reload],
+    [event, tasks, messages, pendingDrafts, decisionHistory, hasOlderMessages, progress, ai, saveState, setEvent, applyBundle, save, reload],
   );
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;

@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, X } from "lucide-react";
-import { nextSuggestedStages } from "@/lib/planning/memory";
+import { factValue, nextSuggestedStages } from "@/lib/planning/memory";
 import { FACT_LABELS, stageOf, type FactKey } from "@/lib/planning/stages";
 import type { EventPatch, Proposal } from "@/lib/planning/types";
 import { useWorkspace } from "./pe-workspace-context";
@@ -27,11 +27,13 @@ export function ProposalList() {
         {event.proposals.map((p) => (
           <li key={p.id} className="pe-proposal">
             <p dir="auto">
-              The conversation suggests <strong>{FACT_LABELS[p.field].toLowerCase()}</strong>: “{String(p.value)}”.
-              You&apos;d set it yourself, so nothing has changed.
+              <strong>{FACT_LABELS[p.field]}</strong><br />
+              Currently saved: “{String(factValue(event, p.field) ?? "Not decided yet")}”.<br />
+              Proposed: “{String(p.value)}”. Nothing has changed yet.
             </p>
+            {p.field === "expected_attendance" && event.decisions.some((d) => d.status === "confirmed") && <p>To preserve decision history, approve this change in a plan update review and select the previous attendance decision.</p>}
             <div className="pe-proposal-actions">
-              <button type="button" className="pe-btn pe-btn--primary pe-btn--small" onClick={() => resolve(p, true)}>
+              <button type="button" className="pe-btn pe-btn--primary pe-btn--small" disabled={p.field === "expected_attendance" && event.decisions.some((d) => d.status === "confirmed")} onClick={() => resolve(p, true)}>
                 <Check size={14} aria-hidden="true" /> Use this
               </button>
               <button type="button" className="pe-btn pe-btn--secondary pe-btn--small" onClick={() => resolve(p, false)}>

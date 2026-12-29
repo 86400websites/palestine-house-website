@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { replacesLegacyCatalogueNotes } from "../../src/lib/planning/catalogue-legacy";
 import { catalogueContext, rankCatalogue, selectCatalogueIds, wantsCatalogue } from "../../src/lib/planning/catalogue";
+
+test("legacy resource notes cannot be silently replaced by a programme suggestion", () => {
+  const legacy = "Welcome | 30\nPalestine House Program Library: Sample film (films).";
+  assert.equal(replacesLegacyCatalogueNotes(legacy, "Welcome | 30"), true);
+  assert.equal(replacesLegacyCatalogueNotes(legacy, undefined), false);
+  assert.equal(replacesLegacyCatalogueNotes(legacy, legacy), false);
+  assert.equal(replacesLegacyCatalogueNotes("Welcome | 30", "Welcome | 60"), false);
+});
 
 const fixture = (n: number, title: string, keywords: string) => ({
   id: `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`,

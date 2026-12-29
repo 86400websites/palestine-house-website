@@ -15,6 +15,137 @@ import { idMaker, makeEvent, msg, task } from "./planning-fixtures";
 
 const upd = (u: Partial<AiUpdate>): AiUpdate => ({ ...EMPTY_UPDATE, ...u });
 
+test("saved venue, audience, budget and time changes remain proposals, including related decisions", () => {
+  const event = makeEvent({ venue: "Palestine House", audience: "Local non-Palestinian community", budgetAmount: 1500, currency: "GBP", startTime: "18:00", fieldSources: { venue: "conversation", audience: "conversation", budget_amount: "conversation", start_time: "conversation" },
+    decisions: [{ id: "original", text: "Use Palestine House", stage: "logistics", status: "confirmed" }] });
+  const result = mergeAiUpdate(event, upd({ facts: { venue: "Community Hall", audience: "Students", budget_amount: 2000, start_time: "19:00" }, decisions: [{ text: "Use Community Hall", stage: "logistics", confirmed: true }, { text: "Total budget £2,000", stage: "logistics", confirmed: true }] }), idMaker(), "We decided to use Community Hall instead.");
+  for (const key of ["venue", "audience", "budget_amount", "start_time"] as const) assert.equal(result.patch[key], undefined);
+  assert.equal(result.newProposals.length, 4);
+  assert.equal(result.patch.decisions?.find((d) => d.text === "Use Community Hall")?.status, "suggested");
+  assert.equal(result.patch.decisions?.find((d) => d.text === "Total budget £2,000")?.status, "suggested");
+  assert.equal(result.patch.decisions?.find((d) => d.id === "original")?.status, "confirmed");
+});
+
+test("asking for help does not confirm model suggestions, while clear English and Arabic assent can", () => {
+  const idea = upd({ decisions: [{ text: "Use shared tables", stage: "idea", confirmed: true }] });
+  assert.equal(mergeAiUpdate(makeEvent(), idea, idMaker(), "Can you recommend a format?").patch.decisions?.[0].status, "suggested");
+  assert.equal(mergeAiUpdate(makeEvent(), idea, idMaker(), "Yes, can you recommend a format?").patch.decisions?.[0].status, "suggested");
+  assert.equal(mergeAiUpdate(makeEvent(), idea, idMaker(), "I like this idea. How could we develop it?").patch.decisions?.[0].status, "suggested");
+  assert.equal(mergeAiUpdate(makeEvent(), idea, idMaker(), "كيف يمكن تنظيم الأمسية؟").patch.decisions?.[0].status, "suggested");
+  assert.equal(mergeAiUpdate(makeEvent(), idea, idMaker(), "Yes, let's use shared tables.").patch.decisions?.[0].status, "confirmed");
+  const arabicIdea = upd({ decisions: [{ text: "طاولات مشتركة", stage: "idea", confirmed: true }] });
+  assert.equal(mergeAiUpdate(makeEvent(), arabicIdea, idMaker(), "نعم، أوافق على الطاولات المشتركة").patch.decisions?.[0].status, "confirmed");
+  assert.equal(mergeAiUpdate(makeEvent(), idea, idMaker(), "We will host a dinner; can you suggest a format?").patch.decisions?.[0].status, "suggested");
+  assert.equal(mergeAiUpdate(makeEvent(), idea, idMaker(), "Yes.").patch.decisions?.[0].status, "suggested");
+  const mixed = upd({ facts: { expected_attendance: 50 }, decisions: [
+    { text: "Expected attendance: 50 guests", stage: "audience", confirmed: true },
+    { text: "Use Church Hall", stage: "logistics", confirmed: true },
+  ] });
+  const result = mergeAiUpdate(makeEvent(), mixed, idMaker(), "We are expecting 50 guests. Can you suggest a venue?");
+  assert.equal(result.patch.decisions?.find((d) => d.text.includes("50 guests"))?.status, "confirmed");
+  assert.equal(result.patch.decisions?.find((d) => d.text.includes("Church Hall"))?.status, "suggested");
+});
+
+test("known answers remove only matching general questions, in English and Arabic", () => {
+  const event = makeEvent({ audience: "Local non-Palestinian community", eventDate: null, openQuestions: [
+    { id: "en", text: "Who is the target audience?", stage: "audience" },
+    { id: "ar", text: "من هو الجمهور المستهدف؟", stage: "audience" },
+    { id: "specific", text: "What access needs does the audience have?", stage: "audience" },
+    { id: "date", text: "What is the event date?", stage: "logistics" },
+  ] });
+  const result = mergeAiUpdate(event, EMPTY_UPDATE, idMaker());
+  assert.deepEqual(result.patch.open_questions?.map((q) => q.id), ["specific", "date"]);
+  const context = buildModelContext(event, [], computeProgress(event, []));
+  assert.doesNotMatch(context, /Who is the target audience/);
+  assert.match(context, /What access needs does the audience have/);
+  assert.match(context, /What is the event date/);
+});
+
+test("attendance decisions exclude prices and audience descriptions and recognise Arabic numerals", () => {
+  for (const text of ["Catering costs £10 per guest", "Audience: people over 50", "Expected attendance: 50–100 guests"]) {
+    const event = makeEvent({ decisions: [{ id: "other", text, stage: "audience", status: "confirmed" }] });
+    const result = mergeAiUpdate(event, upd({ facts: { expected_attendance: 100 }, decisions: [{ text: "Expected attendance: 100 guests", stage: "audience", confirmed: true }] }), idMaker());
+    assert.equal(result.patch.expected_attendance, 100, text);
+    assert.equal(result.patch.decisions?.find((d) => d.text === "Expected attendance: 100 guests")?.status, "confirmed", text);
+  }
+  for (const text of ["الحضور ٥٠ ضيفاً", "الحضور 50 ضيف في بيت فلسطين", "Expected attendance of 50 guests at Palestine House in London."]) {
+    const event = makeEvent({ expectedAttendance: 50, decisions: [{ id: "old", text, stage: "audience", status: "confirmed" }] });
+    assert.equal(mergeAiUpdate(event, upd({ facts: { expected_attendance: 100 } }), idMaker()).newProposals[0]?.value, 100, text);
+  }
+});
+
+test("food-night context flags outdated attendance prose while preserving stored history and pending proposals", () => {
+  const event = makeEvent({ title: "Palestine Food Nights", titleIsProvisional: false,
+    purpose: "Introduce Palestinian culture through food and storytelling", audience: "Local non-Palestinian community",
+    venue: "Palestine House", location: "London", startTime: "18:00", endTime: "21:00", eventDate: null,
+    expectedAttendance: 100, budgetAmount: 1500, currency: "GBP",
+    plan: { programme: "Communal tables and storytelling for 50 guests" },
+    summary: "A dinner for 50 guests", nextStep: "Prepare food for 50 guests",
+    decisions: [{ id: "current", text: "Expected attendance: 100 guests", stage: "audience", status: "confirmed", subject: "attendance", value: 100 }],
+    proposals: [{ id: "pending", field: "expected_attendance", value: 75 }],
+    openQuestions: [{ id: "q1", text: "Can the venue seat 50 guests?", stage: "logistics" }],
+    acceptedResources: [{ id: "r1", title: "[Sample] Film", collection: "films", category: "film" }] });
+  const context = buildModelContext(event, [], computeProgress(event, []));
+  for (const expected of ["Local non-Palestinian community", "Palestine House", "£15", "100 guests", "[Sample] Film", "NOT confirmed", "75", "review required"]) assert.ok(context.includes(expected), expected);
+  assert.doesNotMatch(context, /50 guests/);
+  assert.equal(event.summary, "A dinner for 50 guests");
+  assert.equal(event.plan.programme, "Communal tables and storytelling for 50 guests");
+  assert.equal(event.eventDate, null);
+  const history = selectRecentMessages([msg("user", "We expect 50 guests"), msg("assistant", "Plan shared tables"), msg("user", "Please suggest an invitation")], 12, 6000, 100);
+  assert.match(history[0].text, /Older message may contain outdated attendance/);
+  assert.equal(history.at(-1)?.text, "Please suggest an invitation");
+});
+
+test("an unrelated number and the latest request are not flagged as outdated attendance", () => {
+  const event = makeEvent({ expectedAttendance: 100, summary: "Allow £50 for table decorations." });
+  const context = buildModelContext(event, [], computeProgress(event, []));
+  assert.match(context, /Allow £50 for table decorations/);
+  const history = selectRecentMessages([msg("user", "We now need 50 guests")], 12, 6000, 100);
+  assert.doesNotMatch(history[0].text, /Older message/);
+});
+
+test("an AI attendance change remains a proposal while a confirmed attendance decision exists", () => {
+  const event = makeEvent({ expectedAttendance: 50, fieldSources: { expected_attendance: "conversation" },
+    decisions: [{ id: "old", text: "Expected attendance: 50 guests", stage: "audience", status: "confirmed" }] });
+  const result = mergeAiUpdate(event, upd({ facts: { expected_attendance: 100 },
+    decisions: [{ text: "Expected attendance: 100 guests", stage: "audience", confirmed: true }] }), idMaker());
+  assert.equal(result.patch.expected_attendance, undefined);
+  assert.equal(result.newProposals[0]?.value, 100);
+  assert.equal(result.patch.decisions?.find((d) => d.text.includes("100"))?.status, "suggested");
+  assert.equal(result.patch.decisions?.find((d) => d.id === "old")?.status, "confirmed");
+});
+
+test("food-night memory preserves the organiser's purpose and audience across out-of-order discussion", () => {
+  const event = makeEvent({ title: "Palestine Food Nights", titleIsProvisional: false,
+    purpose: "Introduce Palestinian culture through food", audience: "Local non-Palestinian community",
+    fieldSources: { purpose: "conversation", audience: "conversation" },
+    decisions: [{ id: "d1", text: "Use shared tasting tables", stage: "idea", status: "confirmed" }] });
+  const turns = [
+    msg("user", "Introduce Palestinian culture through food to local non-Palestinian neighbours."),
+    msg("assistant", "Shared tasting tables could make the evening welcoming."),
+    msg("user", "Let's use shared tasting tables."),
+    msg("assistant", "A host can introduce each dish in a short story."),
+    msg("user", "What about the budget first?"),
+    msg("assistant", "Start with food, venue and accessibility as separate cost lines."),
+    msg("user", "Make room for vegetarian dishes."),
+    msg("assistant", "Label a vegetarian dish at each table."),
+    msg("user", "Now let's consider the programme."),
+  ];
+  const context = buildModelContext(event, [], computeProgress(event, []));
+  assert.match(context, /Introduce Palestinian culture through food/);
+  assert.match(context, /Local non-Palestinian community/);
+  assert.match(context, /Use shared tasting tables/);
+  const history = selectRecentMessages(turns);
+  assert.match(history.at(-1)?.text ?? "", /programme/);
+  assert.ok(history.some((turn) => turn.text.includes("vegetarian")));
+});
+
+test("an interrupted assistant reply stays marked in subsequent conversation context", () => {
+  const turns = selectRecentMessages([msg("user", "Help with the menu"), msg("assistant", "Try a tasting", "interrupted"), msg("user", "Continue")]);
+  assert.match(turns[1].text, /\[this reply was interrupted\]/);
+  assert.equal(turns.at(-1)?.text, "Continue");
+});
+
 test("model context calculates the saved budget per attendee only with meaningful inputs", () => {
   const context = (overrides: Partial<PlanningEvent>) => {
     const event = makeEvent(overrides);
@@ -85,10 +216,11 @@ test("the same proposal is not added twice", () => {
   assert.equal(r.patch.proposals, undefined);
 });
 
-test("a conversation fact can be corrected by a later message", () => {
+test("a changed conversation fact is proposed rather than silently overwritten", () => {
   const ev = makeEvent({ expectedAttendance: 50, fieldSources: { expected_attendance: "conversation" } });
   const r = mergeAiUpdate(ev, upd({ facts: { expected_attendance: 80 } }), idMaker());
-  assert.equal(r.patch.expected_attendance, 80);
+  assert.equal(r.patch.expected_attendance, undefined);
+  assert.equal(r.newProposals[0]?.value, 80);
 });
 
 test("a confirmed title is not renamed by the assistant", () => {

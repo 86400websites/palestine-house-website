@@ -2,6 +2,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { formatEventDate, formatMoney, formatTimeRange } from "@/lib/planning/format";
+import { analyseBudget, analyseSchedule, budgetPerAttendee, scheduleWarning } from "@/lib/planning/calculations";
 import { PLAN_SECTION_LABELS, stageOf, type PlanSectionKey } from "@/lib/planning/stages";
 import { STATUS_LABELS, type PlanningEvent, type PlanningTask } from "@/lib/planning/types";
 import { PePlanPrintActions } from "./pe-plan-print-actions";
@@ -18,16 +19,21 @@ function Value({ children }: { children: React.ReactNode }) {
 
 function Section({ event, k }: { event: PlanningEvent; k: PlanSectionKey }) {
   const text = (event.plan[k] ?? "").trim();
+  const schedule = k === "event_day" || (k === "programme" && !event.plan.event_day?.trim()) ? analyseSchedule(text, event.startTime, event.endTime) : null;
+  const warning = schedule ? scheduleWarning(schedule) : null;
   return (
     <section className="pe-doc-section">
       <h2>{PLAN_SECTION_LABELS[k]}</h2>
-      {text ? (
+      {schedule?.kind === "structured" ? (
+        <><ul>{schedule.rows.map((row, index) => <li key={index} dir="auto">{row.start && row.end ? `${row.start}–${row.end} ` : ""}{row.label} — {row.minutes} min</li>)}</ul><p>Total scheduled minutes: {schedule.total}</p></>
+      ) : text ? (
         <p className="pe-doc-pre" dir="auto">
           {text}
         </p>
       ) : (
         <p className="pe-doc-missing">Not decided yet</p>
       )}
+      {warning && <p>{warning}</p>}
     </section>
   );
 }
@@ -38,6 +44,8 @@ export function PePlanDocument({ event, tasks }: { event: PlanningEvent; tasks: 
   const confirmed = event.decisions.filter((d) => d.status === "confirmed");
   const ideas = event.decisions.filter((d) => d.status === "suggested");
   const prepared = new Intl.DateTimeFormat("en-GB", { dateStyle: "long" }).format(new Date());
+  const perAttendee = budgetPerAttendee(event.budgetAmount, event.expectedAttendance);
+  const budget = analyseBudget(event.plan.budget_breakdown, event.currency, event.budgetAmount);
 
   return (
     <section className="pe-doc-page">
@@ -126,6 +134,7 @@ export function PePlanDocument({ event, tasks }: { event: PlanningEvent; tasks: 
             <dl className="pe-doc-dl">
               <dt>Total budget</dt>
               <Value>{formatMoney(event.budgetAmount, event.currency)}</Value>
+              {perAttendee !== null && event.currency && <><dt>Total budget per attendee</dt><Value>{formatMoney(perAttendee, event.currency)}</Value></>}
             </dl>
             <h3>Budget breakdown</h3>
             {(event.plan.budget_breakdown ?? "").trim() ? (
@@ -135,11 +144,14 @@ export function PePlanDocument({ event, tasks }: { event: PlanningEvent; tasks: 
             ) : (
               <p className="pe-doc-missing">Not decided yet</p>
             )}
+            {budget && <p>Total listed costs: {formatMoney(budget.total, event.currency)}{budget.estimated ? " (includes estimates)" : ""}. {budget.remaining !== null ? `Remaining balance: ${formatMoney(budget.remaining, event.currency)}. ` : ""}Unknown costs are not included.</p>}
           </section>
 
           {(["logistics", "team", "programme", "promotion", "event_day"] as const).map((k) => (
             <Section key={k} event={event} k={k} />
           ))}
+          {!!event.acceptedResources?.length && <section className="pe-doc-section"><h2>Accepted Program Library resources</h2><ul>{event.acceptedResources.map((r) => <li key={r.id} dir="auto">{r.title} — {r.category || r.collection}</li>)}</ul><p>Recheck current approval, availability, expertise and rights.</p></section>}
+          {event.acceptedResources === undefined && <p>Accepted resources could not be loaded.</p>}
 
           <section className="pe-doc-section">
             <h2>Outstanding tasks</h2>

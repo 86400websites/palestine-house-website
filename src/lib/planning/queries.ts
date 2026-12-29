@@ -11,6 +11,7 @@ import { isStageKey, type StageKey } from "./stages";
 import type {
   AiAvailability,
   Decision,
+  DecisionHistory,
   EventBundle,
   EventStatus,
   OpenQuestion,
@@ -241,8 +242,9 @@ export async function loadEventBundle(
   userId: string,
   eventId: string,
   messageWindow = MESSAGE_WINDOW,
+  includeAuxiliary = messageWindow > 0,
 ): Promise<EventBundle | null> {
-  const [eventRes, messageRes, taskRes] = await Promise.all([
+  const [eventRes, messageRes, taskRes, resourcesRes] = await Promise.all([
     supabase.from("planning_events").select(EVENT_COLUMNS).eq("id", eventId).eq("owner_id", userId).maybeSingle(),
     supabase
       .from("planning_messages")
@@ -256,15 +258,22 @@ export async function loadEventBundle(
       .eq("event_id", eventId)
       .order("position", { ascending: true })
       .order("created_at", { ascending: true }),
+    supabase.from("planning_accepted_resources").select("resource_id,title,collection,category").eq("event_id", eventId).order("accepted_at", { ascending: true }),
   ]);
   if (eventRes.error || !eventRes.data || messageRes.error || taskRes.error) return null;
 
   const messageRows = (messageRes.data ?? []) as MessageRow[];
+  const [draftsRes, historyRes] = includeAuxiliary ? await Promise.all([
+    supabase.from("planning_pending_drafts").select("id,draft,base_plan,created_at").eq("event_id", eventId).eq("state", "pending").order("created_at", { ascending: false }).limit(20),
+    supabase.from("planning_decision_history").select("id,decision,disposition,replacement_id,created_at").eq("event_id", eventId).order("created_at", { ascending: false }).limit(100),
+  ]) : [null, null];
   return {
-    event: mapEvent(eventRes.data as EventRow),
+    event: { ...mapEvent(eventRes.data as EventRow), ...(!resourcesRes.error ? { acceptedResources: (resourcesRes.data ?? []).map((r: { resource_id: string; title: string; collection: string; category: string }) => ({ id: r.resource_id, title: r.title, collection: r.collection, category: r.category })) } : {}) },
     messages: messageRows.slice(0, messageWindow).reverse().map(mapMessage),
     hasOlderMessages: messageRows.length > messageWindow,
     tasks: ((taskRes.data ?? []) as TaskRow[]).map(mapTask),
+    ...(draftsRes && !draftsRes.error ? { pendingDrafts: (draftsRes.data ?? []).map((row: { id: string; draft: PlanningEvent["plan"]; base_plan: PlanningEvent["plan"]; created_at: string }) => ({ id: row.id, draft: row.draft, basePlan: row.base_plan, createdAt: row.created_at })) } : {}),
+    ...(historyRes && !historyRes.error ? { decisionHistory: (historyRes.data ?? []).map((row: { id: string; decision: Decision; disposition: DecisionHistory["disposition"]; replacement_id: string | null; created_at: string }) => ({ id: row.id, decision: row.decision, disposition: row.disposition, replacementId: row.replacement_id, createdAt: row.created_at })) } : {}),
   };
 }
 

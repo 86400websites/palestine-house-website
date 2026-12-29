@@ -7,12 +7,13 @@ import { createGeminiProvider, isValidModelName } from "@/lib/planning/ai/gemini
 import { AiProviderError, type AiProviderErrorCode } from "@/lib/planning/ai/provider";
 import { StreamSplitter } from "@/lib/planning/ai/stream-split";
 import { buildSystemInstruction } from "@/lib/planning/ai/system-instruction";
-import { catalogueContext, rankCatalogue, wantsCatalogue, type CatalogueItem } from "@/lib/planning/catalogue";
+import { explicitAttendance, explicitAttendanceExperimentEnabled, isExplicitAttendanceChange } from "@/lib/planning/explicit-facts";
+import { catalogueContext, rankCatalogue, selectCatalogueIds, wantsCatalogue, type CatalogueItem } from "@/lib/planning/catalogue";
 import { buildModelContext, mergeAiUpdate, selectRecentMessages } from "@/lib/planning/memory";
 import { computeProgress } from "@/lib/planning/progress";
 import { getPlanningSession, isUuid, loadEventBundle, readServerAiConfig } from "@/lib/planning/queries";
 import { redactSensitive } from "@/lib/planning/redact";
-import { parseAiUpdate } from "@/lib/planning/updates";
+import { choicesForReply, parseAiUpdate } from "@/lib/planning/updates";
 import type { AgentErrorCode, AgentStreamEvent } from "@/lib/planning/types";
 
 /* POST /api/agent — the Event Planning Assistant (EP1).
@@ -72,7 +73,7 @@ function errorJson(status: number, code: AgentErrorCode, message: string, retrya
 }
 
 const COPY: Record<string, string> = {
-  ai_unavailable: "The assistant isn't available right now. Guided planning still works, and your plan is saved.",
+  ai_unavailable: "The assistant isn't available right now. Your conversation is here; please try again shortly.",
   quota: "The assistant has reached its free usage limit for now. Your plan is saved — keep going with guided planning and try the assistant again later.",
   rate_limited: "The assistant is busy right now. Please wait a minute and try again.",
   timeout: "The assistant took too long to reply. Your message is saved — try again.",
@@ -219,6 +220,9 @@ export async function POST(request: NextRequest) {
       return errorJson(429, "rate_limited", "You've reached today's assistant limit. Guided planning is still available, and your plan is saved.");
     case "duplicate": {
       const bundle = await loadEventBundle(supabase, user.id, eventId, 0);
+      // A client may have lost the completed response after the draft was
+      // saved. Re-expose it without issuing a second provider request.
+      const pending = claim.turn_id ? await supabase.from("planning_pending_drafts").select("id").eq("event_id", eventId).eq("turn_id", claim.turn_id).eq("state", "pending").maybeSingle() : null;
       const done: AgentStreamEvent = {
         type: "done",
         messageId: null,
@@ -228,6 +232,7 @@ export async function POST(request: NextRequest) {
         memorySaved: claim.memory_saved,
         duplicate: true,
         reply: claim.assistant_content ?? undefined,
+        draftStored: Boolean(pending && !pending.error && pending.data),
       };
       return new Response(`${JSON.stringify(done)}\n`, {
         headers: { "Content-Type": "application/x-ndjson; charset=utf-8", ...NO_STORE },
@@ -242,7 +247,7 @@ export async function POST(request: NextRequest) {
   const userMessageId = claim.user_message_id;
 
   // Load the authorised context from the database (never from the client).
-  const bundle = await loadEventBundle(supabase, user.id, eventId, 40);
+  let bundle = await loadEventBundle(supabase, user.id, eventId, 40);
   if (!bundle) {
     await server.rpc("planning_server_finish_ai_turn", {
       p_user_id: user.id, p_turn_id: turnId, p_status: "failed", p_assistant_client_id: null,
@@ -251,29 +256,59 @@ export async function POST(request: NextRequest) {
     return errorJson(500, "save_failed", "Your plan couldn't be loaded. Please try again.", true);
   }
 
+  // Preserve a narrow, explicit attendance statement independently of the AI
+  // response. A manual value changes only on an explicit change command. The
+  // server RPC rechecks ownership, approval and optimistic version; retries
+  // that already saved the same value do nothing.
+  // The proposed RPC is not deployed. Enable this experiment explicitly in
+  // local development only after its migration is approved and installed.
+  const attendance = explicitAttendanceExperimentEnabled(process.env) ? explicitAttendance(message) : null;
+  if (attendance !== null && (bundle.event.fieldSources.expected_attendance !== "manual" || isExplicitAttendanceChange(message)) && bundle.event.expectedAttendance !== attendance) {
+    const { error } = await server.rpc("planning_server_save_explicit_attendance", {
+      p_user_id: user.id, p_turn_id: turnId,
+      p_expected_version: bundle.event.version, p_attendance: attendance,
+      p_explicit_change: isExplicitAttendanceChange(message),
+    });
+    if (error) {
+      await server.rpc("planning_server_finish_ai_turn", {
+        p_user_id: user.id, p_turn_id: turnId, p_status: "failed", p_assistant_client_id: null,
+        p_assistant_content: null, p_interrupted: false, p_error_code: "memory_save",
+      });
+      return errorJson(500, "save_failed", "Your message was saved, but the attendance update could not be saved. Please retry.", true);
+    }
+    bundle = await loadEventBundle(supabase, user.id, eventId, 40) ?? bundle;
+  }
+
   // History ends at the message being answered; an interrupted reply being
   // regenerated (same assistant client id) is left out.
   const cut = bundle.messages.findIndex((m) => m.id === userMessageId);
   const history = (cut === -1 ? bundle.messages : bundle.messages.slice(0, cut + 1)).filter(
     (m) => m.clientId !== assistantClientId,
   );
-  const turns = selectRecentMessages(history, 12, 6000);
+  const turns = selectRecentMessages(history, 12, 6000, bundle.event.expectedAttendance);
   if (turns.length === 0 || turns[turns.length - 1].role !== "user") {
     turns.push({ role: "user", text: redactSensitive(message).text });
   }
   // The curated TEST projection is optional. Failure leaves ordinary planning
   // available; the full Program member RPC is never used for model context.
   let matches: CatalogueItem[] = [];
+  let currentAccepted: NonNullable<typeof bundle.event.acceptedResources> = [];
   if (wantsCatalogue(message)) {
     try {
       const result = await server.rpc("darb_ai_catalogue_read");
-      if (!result.error) matches = rankCatalogue(message, result.data);
+      if (!result.error) {
+        matches = rankCatalogue(message, result.data);
+        currentAccepted = (bundle.event.acceptedResources ?? []).filter((item) => {
+          const current = selectCatalogueIds([item.id], result.data)?.[0];
+          return current?.title === item.title && current.collection === item.collection && current.category === item.category;
+        });
+      }
     } catch {
       // No catalogue data is required for a normal assistant turn.
     }
   }
   const systemInstruction = buildSystemInstruction(
-    buildModelContext(bundle.event, bundle.tasks, computeProgress(bundle.event, bundle.tasks)),
+    buildModelContext({ ...bundle.event, acceptedResources: currentAccepted }, bundle.tasks, computeProgress(bundle.event, bundle.tasks)),
   ) + catalogueContext(matches);
 
   const provider = createGeminiProvider({ apiKey: config.apiKey!, model: config.model! });
@@ -403,21 +438,26 @@ export async function POST(request: NextRequest) {
       // saved copy, applied once; one retry on a concurrent edit.
       let memorySaved = true;
       const update = parseAiUpdate(end.updateJson);
+      let draftBaseVersion = bundle.event.version;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const latest = await loadEventBundle(supabase, user.id, eventId, 0);
         if (!latest) {
           memorySaved = false;
           break;
         }
-        const merged = mergeAiUpdate(latest.event, update, () => crypto.randomUUID());
-        const { error: applyError } = await server.rpc("planning_server_apply_ai_update", {
+        const merged = mergeAiUpdate(latest.event, update, () => crypto.randomUUID(), message);
+        const { data: applied, error: applyError } = await server.rpc("planning_server_apply_ai_update", {
           p_user_id: user.id,
           p_turn_id: turnId,
           p_expected_version: latest.event.version,
           p_patch: merged.patch,
           p_tasks: merged.tasks,
         });
-        if (!applyError) break;
+        if (!applyError) {
+          const row = Array.isArray(applied) ? applied[0] : applied;
+          if (latest.event.version === bundle.event.version && typeof row?.version === "number") draftBaseVersion = row.version;
+          break;
+        }
         if (applyError.code !== "40001" || attempt === 1) {
           memorySaved = false;
           console.error(`[agent] memory_update_failed code=${applyError.code ?? "unknown"}`);
@@ -425,6 +465,13 @@ export async function POST(request: NextRequest) {
         }
       }
 
+      let draftStored = false;
+      if (update.planDraft) {
+        try {
+          const stored = await server.rpc("planning_server_store_draft", { p_user_id: user.id, p_turn_id: turnId, p_draft: update.planDraft, p_base_plan: bundle.event.plan, p_base_version: draftBaseVersion });
+          draftStored = !stored.error && typeof stored.data === "string";
+        } catch { /* The response is usable, but the proposed draft is temporary. */ }
+      }
       const fresh = await loadEventBundle(supabase, user.id, eventId, 0);
       send({
         type: "done",
@@ -433,8 +480,10 @@ export async function POST(request: NextRequest) {
         event: fresh?.event ?? null,
         tasks: fresh?.tasks ?? null,
         memorySaved,
-        choices: update.choices.length ? update.choices : undefined,
-        planDraft: update.planDraft,
+        choices: choicesForReply(replyText, update.choices).length ? choicesForReply(replyText, update.choices) : undefined,
+        planDraft: draftStored ? undefined : update.planDraft,
+        planDraftBaseVersion: !draftStored && update.planDraft ? draftBaseVersion : undefined,
+        draftStored,
         catalogueMatches: matches.map(({ id, title, collection, category }) => ({ id, title, collection, category })),
       });
       if (!closed) {

@@ -31,6 +31,8 @@ export type Decision = {
   text: string;
   stage: StageKey;
   status: "confirmed" | "suggested";
+  subject?: "attendance";
+  value?: number;
 };
 
 export type OpenQuestion = { id: string; text: string; stage: StageKey };
@@ -38,6 +40,7 @@ export type OpenQuestion = { id: string; text: string; stage: StageKey };
 /* A value the assistant would like to change but may not, because the
    partner set it by hand. Shown with Accept / Dismiss. */
 export type Proposal = { id: string; field: FactKey; value: string | number; note?: string };
+export type AcceptedResource = { id: string; title: string; collection: string; category: string };
 
 export type PlanningEvent = {
   id: string;
@@ -62,6 +65,7 @@ export type PlanningEvent = {
   languages: string | null;
   accessibility: string | null;
   plan: Partial<Record<PlanSectionKey, string>>;
+  acceptedResources?: AcceptedResource[];
   fieldSources: Partial<Record<FactKey, FactSource>>;
   decisions: Decision[];
   openQuestions: OpenQuestion[];
@@ -79,7 +83,12 @@ export type EventBundle = {
   messages: PlanningMessage[];
   hasOlderMessages: boolean;
   tasks: PlanningTask[];
+  pendingDrafts?: PendingPlanDraft[];
+  decisionHistory?: DecisionHistory[];
 };
+
+export type PendingPlanDraft = { id: string; draft: PlanningEvent["plan"]; basePlan: PlanningEvent["plan"]; createdAt: string };
+export type DecisionHistory = { id: string; decision: Decision; disposition: "superseded" | "withdrawn"; replacementId: string | null; createdAt: string };
 
 export type MessageRole = "user" | "assistant" | "guide";
 
@@ -163,6 +172,8 @@ export type AgentStreamEvent =
       memorySaved: boolean;
       choices?: string[];
       planDraft?: PlanningEvent["plan"];
+      planDraftBaseVersion?: number;
+      draftStored?: boolean;
       catalogueMatches?: { id: string; title: string; collection: string; category: string }[];
       /* Set when the message had already been answered (a resend): the saved
          reply, so nothing is generated twice. */

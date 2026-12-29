@@ -3,8 +3,10 @@ import test from "node:test";
 import mammoth from "mammoth";
 import { buildPlanText, planFileName } from "../../src/lib/planning/plan-text";
 import { parseAiUpdate } from "../../src/lib/planning/updates";
-import { mergeAiUpdate } from "../../src/lib/planning/memory";
+import { buildModelContext, mergeAiUpdate } from "../../src/lib/planning/memory";
 import { buildPlanWord } from "../../src/lib/planning/plan-word";
+import { buildWordContent } from "../../src/lib/planning/plan-word-content";
+import { computeProgress } from "../../src/lib/planning/progress";
 import { makeEvent, task } from "./planning-fixtures";
 
 test("accepted catalogue text appears in both Word languages; unsaved suggestions do not", async () => {
@@ -16,6 +18,64 @@ test("accepted catalogue text appears in both Word languages; unsaved suggestion
     const before = await mammoth.extractRawText({ buffer: buildPlanWord(unsaved, [], new Date("2026-12-22"), language) });
     assert.match(output.value, /Olive film/);
     assert.doesNotMatch(before.value, /Olive film/);
+  }
+});
+
+test("accepted structured resources stay separate from the timed programme in Word and memory", async () => {
+  const event = makeEvent({ startTime: "18:00", endTime: "21:00", plan: { programme: "Welcome | 30\nFilm | 90\nDiscussion | 60" },
+    acceptedResources: [{ id: "film-1", title: "[Sample] Olive film", collection: "films", category: "film" }] });
+  const { value } = await mammoth.extractRawText({ buffer: buildPlanWord(event, [], new Date("2026-12-22"), "en") });
+  assert.match(value, /180/);
+  assert.match(value, /18:00/);
+  assert.match(value, /\[Sample\] Olive film/);
+  assert.match(buildModelContext(event, [], computeProgress(event, [])), /\[Sample\] Olive film/);
+  const absent = makeEvent({ ...event, acceptedResources: [] });
+  const without = await mammoth.extractRawText({ buffer: buildPlanWord(absent, [], new Date("2026-12-22"), "en") });
+  assert.doesNotMatch(without.value, /Olive film/);
+});
+
+test("Word reports an unscheduled gap, derived times and current per-person budget", async () => {
+  const event = makeEvent({ startTime: "18:00", endTime: "21:00", budgetAmount: 1500, currency: "GBP", expectedAttendance: 100,
+    plan: { event_day: "Welcome | 30\nStories | 25\nDinner | 60\nConversation | 35", budget_breakdown: "Food | 1000 | estimate\nVenue | 250 | confirmed" } });
+  const { value } = await mammoth.extractRawText({ buffer: buildPlanWord(event, [], new Date("2026-12-22"), "en") });
+  assert.match(value, /Minutes not yet scheduled:\s*30/);
+  assert.match(value, /18:00/);
+  assert.match(value, /20:30/);
+  assert.match(value, /Total budget per attendee\s*£15/);
+  assert.match(value, /Remaining budget after listed costs/);
+});
+
+test("document preparation date does not become the unknown event date", () => {
+  const event = makeEvent({ title: "New event", titleIsProvisional: true, eventDate: null });
+  const content = buildWordContent(event, [], new Date("2026-12-28T12:00:00Z"), "en");
+  assert.equal(content.summary.some(([label]) => label === "Date"), false);
+  assert.ok(content.sections.some((section) => section.lines?.some((line) => line.includes("Confirm the event date"))));
+});
+
+test("current attendance and active decisions agree between saved context and Word", async () => {
+  // This models the active state returned by the decision-transition RPC;
+  // the separate database fixture tests that RPC and its history.
+  const event = makeEvent({ expectedAttendance: 100, budgetAmount: 1500, currency: "GBP",
+    purpose: "Introduce Palestinian culture through food", audience: "Local non-Palestinian community",
+    decisions: [{ id: "current", text: "Expected attendance: 100 guests", stage: "audience", status: "confirmed" }] });
+  const context = buildModelContext(event, [], computeProgress(event, []));
+  const { value } = await mammoth.extractRawText({ buffer: buildPlanWord(event, [], new Date("2026-12-22"), "en") });
+  for (const output of [context, value]) {
+    assert.match(output, /100/);
+    assert.doesNotMatch(output, /50 guests/);
+    assert.match(output, /non-Palestinian community/);
+  }
+});
+
+test("a restored 50-guest decision uses its current value in context and Word", async () => {
+  const event = makeEvent({ expectedAttendance: 50, budgetAmount: 1500, currency: "GBP",
+    decisions: [{ id: "current", text: "Expected attendance: 50 guests", stage: "audience", status: "confirmed", subject: "attendance", value: 50 }] });
+  const context = buildModelContext(event, [], computeProgress(event, []));
+  const { value } = await mammoth.extractRawText({ buffer: buildPlanWord(event, [], new Date("2026-12-22"), "en") });
+  for (const output of [context, value]) {
+    assert.match(output, /50 guests/);
+    assert.doesNotMatch(output, /100 guests/);
+    assert.match(output, /£30/);
   }
 });
 

@@ -62,6 +62,15 @@ export function buildPlanBlocks(
     section(key);
   }
 
+  if (event.acceptedResources?.length) {
+    heading("Accepted Program Library resources");
+    for (const item of event.acceptedResources) text(`- ${item.title} — ${item.category || item.collection}`);
+    text("Recheck current approval, availability, expertise and rights.");
+  } else if (event.acceptedResources === undefined) {
+    heading("Program Library resources");
+    text("Accepted resources could not be loaded.");
+  }
+
   heading("Outstanding tasks");
   const open = tasks.filter((t) => t.status === "todo");
   const suggested = tasks.filter((t) => t.status === "suggested");

@@ -242,6 +242,8 @@
 .pw-root .pe-dialog {
   width: min(520px, calc(100vw - 24px));
   max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 0;
   border: 1px solid var(--pw-line);
   border-radius: 18px;
@@ -256,6 +258,9 @@
 .pw-root .pe-dialog-head h2 { font-size: 1.5rem; line-height: 1.2; }
 .pw-root .pe-dialog-desc { margin-top: 8px; color: var(--pw-muted); font-size: 14px; }
 .pw-root .pe-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+.pw-root .pe-dialog-actions button { min-height: 44px; }
+.pw-root .pe-dialog textarea { max-width: 100%; width: 100%; }
+.pw-root .pe-dialog section { overflow-wrap: anywhere; }
 .pw-root .pe-dialog .pw-field { margin-top: 14px; }
 
 .pw-root .pe-consent { margin-top: 10px; font-size: 14px; line-height: 1.6; }
@@ -801,6 +806,7 @@
 }
 .pw-root .pe-conversation-back:hover { text-decoration: underline; text-underline-offset: 3px; }
 .pw-root .pe-conversation-title { display: flex; min-width: 0; padding-inline-start: 18px; border-inline-start: 1px solid var(--pe-rule); font-size: clamp(1rem, 2vw, 1.5rem); line-height: 1.3; }
+.pw-root .pe-conversation-title .pe-beta-badge { flex: none; overflow: visible; text-overflow: clip; }
 .pw-root .pe-conversation-title button { min-width: 0; max-width: 100%; padding: 3px 2px; border: 0; background: transparent; text-align: start; }
 .pw-root .pe-conversation-title button:hover { color: var(--pe-copper-dark); }
 .pw-root .pe-conversation-title span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -852,6 +858,9 @@
 .pw-root .pe-conversation .pe-msg--user .pe-msg-bubble[dir="rtl"] { border-radius: 16px 16px 16px 5px; }
 .pw-root .pe-conversation .pe-msg-bubble[dir="rtl"] { line-height: 1.9; font-size: 1.08rem; unicode-bidi: isolate; }
 .pw-root .pe-conversation .pe-msg--note { flex-direction: row; }
+.pw-root .pe-conversation .pe-reply-hint { color: var(--pw-muted); font-size: 13px; line-height: 1.5; }
+.pw-root .pe-draft-card { min-width: 0; max-width: 100%; }
+.pw-root .pe-draft-summary { margin: 0 0 7px; color: var(--pw-muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .pw-root .pe-conversation .pe-msg-bubble:not(:has(*)):empty { display: none; }
 .pw-root .pe-conversation .pe-msg:last-child { animation: pe-message-in .18s ease both; }
 @keyframes pe-message-in { from { opacity: .25; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
@@ -873,7 +882,7 @@
   box-shadow: 0 4px 13px rgb(38 35 31 / .055);
 }
 .pw-root .pe-composer textarea { min-width: 0; min-height: 42px; max-height: min(156px, 22vh); field-sizing: content; padding-block: 9px; font-size: 16px; }
-.pw-root .pe-send { width: 42px; height: 42px; background: var(--pe-olive); transition: background-color .16s ease; }
+.pw-root .pe-send { width: 44px; height: 44px; background: var(--pe-olive); transition: background-color .16s ease; }
 .pw-root .pe-send:not(:disabled):hover { background: var(--pe-deep); }
 .pw-root .pe-send--stop { background: var(--pe-ink); }
 .pw-root .pe-send:disabled { background: var(--pe-sage); color: #556b5d; }
@@ -921,6 +930,9 @@
   justify-self: start;
   min-height: 44px;
   padding-inline: 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
   color: var(--pe-deep);
   text-align: start;
 }
@@ -1035,7 +1047,7 @@
 .pw-root .pe-dialog-body { padding: clamp(17px, 4vw, 27px); }
 .pw-root .pe-dialog-head { align-items: center; gap: 10px; margin-bottom: 13px; }
 .pw-root .pe-dialog-head h2 { color: var(--pe-deep); font-size: clamp(1.65rem, 4vw, 2rem); letter-spacing: -.034em; }
-.pw-root .pe-dialog-head .pe-icon-button { min-width: 42px; min-height: 42px; }
+.pw-root .pe-dialog-head .pe-icon-button { min-width: 44px; min-height: 44px; }
 .pw-root .pe-details-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1126,16 +1138,20 @@
   .pw-root .pe-editorial-banner { grid-template-columns: minmax(0, 1fr); }
   .pw-root .pe-editorial-photo { min-height: 155px; aspect-ratio: 2.2; }
   .pw-root .pe-conversation-bar-inner { min-height: 49px; padding-inline: 10px; gap: 3px; }
-  .pw-root .pe-conversation-back { min-width: 42px; justify-content: center; }
+  .pw-root .pe-conversation-back { min-width: 44px; min-height: 44px; justify-content: center; }
   .pw-root .pe-conversation-bar .pe-conversation-back span, .pw-root .pe-toolbar-progress > span { display: none; }
   .pw-root .pe-conversation-title { padding-inline-start: 0; border: 0; }
-  .pw-root .pe-toolbar-action { min-height: 44px; min-width: 42px; padding-inline: 8px; }
+  .pw-root .pe-conversation-title button { min-height: 44px; }
+  .pw-root .pe-toolbar-action { min-height: 44px; min-width: 44px; padding-inline: 8px; }
   .pw-root .pe-conversation-actions { gap: 0; }
   .pw-root .pe-conversation-actions .pe-save--error { white-space: normal; font-size: 10px; }
   .pw-root .pe-conversation .pe-chat-scroll { padding-top: 29px; }
   .pw-root .pe-conversation .pe-messages { gap: 20px; }
-  .pw-root .pe-dialog { inset: auto 0 0; width: 100vw; max-width: none; max-height: min(90dvh, calc(100dvh - 12px)); margin: 0; border-radius: 19px 19px 0 0; }
+  .pw-root :is(.pe-conversation, .pe-dialog, .pe-library) .pe-btn--small { min-height: 44px; }
+  .pw-root .pe-conversation .pe-msg-error .pe-link-button { min-height: 44px; }
+  .pw-root .pe-dialog { inset: auto 0 0; width: 100vw; max-width: none; max-height: min(90dvh, calc(var(--pe-visual-height, 100dvh) - 12px)); margin: 0; border-radius: 19px 19px 0 0; }
   .pw-root .pe-dialog-body { padding-bottom: calc(19px + env(safe-area-inset-bottom)); }
+  .pw-root .pe-dialog-actions { position: sticky; bottom: 0; z-index: 1; padding: 12px 0 calc(6px + env(safe-area-inset-bottom)); background: #fffefa; }
   .pw-root .pe-details-grid .pe-input, .pw-root .pe-task-edit .pe-input { font-size: 16px; }
 }
 @media (max-width: 580px) {
@@ -1143,7 +1159,7 @@
   .pw-root .pe-library .pe-event-grid { grid-template-columns: 1fr; }
   .pw-root .pe-library .pe-search { flex-basis: 100%; max-width: none; }
   .pw-root .pe-library .pe-event-title { min-height: 0; }
-  .pw-root .pe-starter-options button { min-height: 40px; }
+  .pw-root .pe-starter-options button { min-height: 44px; }
   .pw-root .pe-copy-response { min-height: 44px; min-width: 44px; }
 }
 

@@ -7,8 +7,9 @@ import { findQuestion, parseGuidedAnswer } from "./guided";
 import { getPlanningSession, isUuid, loadEventBundle } from "./queries";
 import { createServiceClient } from "@/lib/supabase/service";
 import { selectCatalogueIds } from "./catalogue";
+import { replacesLegacyCatalogueNotes } from "./catalogue-legacy";
 import { PLAN_SECTION_KEYS, STAGE_KEYS } from "./stages";
-import type { ActionErrorCode, ActionResult, EventBundle, EventPatch } from "./types";
+import type { ActionErrorCode, ActionResult, EventBundle, EventPatch, PlanningEvent } from "./types";
 
 /* Event-planning writes (EP1).
 
@@ -87,7 +88,9 @@ const decisionSchema = z.object({
   text: z.string().trim().min(1).max(500),
   stage,
   status: z.enum(["confirmed", "suggested"]),
-});
+  subject: z.literal("attendance").optional(),
+  value: z.number().int().min(1).max(100000).optional(),
+}).refine((d) => (d.subject === "attendance") === (d.value !== undefined), "invalid structured decision");
 
 const patchSchema = z
   .object({
@@ -243,13 +246,23 @@ export async function acceptCatalogueAction(eventId: string, expectedVersion: nu
   if (error || !Array.isArray(data)) return fail("unknown");
   const selected = selectCatalogueIds(ids, data);
   if (!selected) return fail("invalid", "A selected resource is no longer available. Please review again.");
-  const lines = selected.map((item) => `Palestine House Program Library: ${item.title} (${item.collection}). Availability and rights to be confirmed.`);
-  const programme = [bundle.event.plan.programme, ...lines].filter(Boolean).join("\n");
-  if (programme.length > 6000) return fail("limit");
-  const result = await updateEventAction(eventId, expectedVersion, { plan: { programme } });
-  if (!result.ok) return result;
-  if (!result.data.bundle) return fail("unknown");
-  return { ok: true, data: result.data.bundle };
+  const stored = await server.rpc("planning_server_accept_resources", { p_user_id: userId, p_event_id: eventId, p_version: expectedVersion, p_ids: ids, p_metadata: selected.map(({ id, title, collection, category }) => ({ id, title, collection, category })) });
+  if (stored.error) return fromPgError(stored.error);
+  const fresh = await loadEventBundle(supabase, userId, eventId);
+  if (!fresh || !fresh.event.acceptedResources) return fail("unknown", "The resource was saved, but could not be loaded. Reopen the event.");
+  return { ok: true, data: fresh };
+}
+
+export async function removeCatalogueAction(eventId: string, expectedVersion: number, resourceId: string): Promise<ActionResult<EventBundle>> {
+  if (!isUuid(eventId) || !isUuid(resourceId) || !Number.isInteger(expectedVersion) || expectedVersion < 1) return fail("invalid");
+  const auth = await session();
+  if ("error" in auth) return auth.error;
+  const { supabase, userId } = auth.s;
+  const { error } = await supabase.rpc("planning_remove_resource", { p_event_id: eventId, p_version: expectedVersion, p_resource_id: resourceId });
+  if (error) return fromPgError(error);
+  const bundle = await loadEventBundle(supabase, userId, eventId);
+  if (!bundle || !bundle.event.acceptedResources) return fail("unknown");
+  return { ok: true, data: bundle };
 }
 
 /* Re-read an event (after a conflict, or to refresh after streaming). */
@@ -257,8 +270,51 @@ export async function reloadEventAction(eventId: string): Promise<ActionResult<E
   if (!isUuid(eventId)) return fail("invalid");
   const auth = await session();
   if ("error" in auth) return auth.error;
-  const bundle = await loadEventBundle(auth.s.supabase, auth.s.userId, eventId, 0);
+  // A streaming refresh needs pending drafts even though it doesn't reload messages.
+  const bundle = await loadEventBundle(auth.s.supabase, auth.s.userId, eventId, 0, true);
   if (!bundle) return fail("auth", "This event isn't available.");
+  return { ok: true, data: bundle };
+}
+
+export async function resolvePendingDraftAction(eventId: string, draftId: string, accept: boolean, edited: PlanningEvent["plan"] | null, attendance?: { proposalId: string; decisionId: string; current: number }): Promise<ActionResult<EventBundle>> {
+  if (!isUuid(eventId) || !isUuid(draftId) || typeof accept !== "boolean") return fail("invalid");
+  if (attendance && (!accept || typeof attendance.proposalId !== "string" || !attendance.proposalId || attendance.proposalId.length > 40 || typeof attendance.decisionId !== "string" || !attendance.decisionId || attendance.decisionId.length > 40 || !Number.isInteger(attendance.current) || attendance.current < 1 || attendance.current > 100000)) return fail("invalid");
+  const parsed = edited === null ? null : planSchema.safeParse(edited);
+  if (parsed && !parsed.success) return fail("invalid");
+  const auth = await session();
+  if ("error" in auth) return auth.error;
+  const { supabase, userId } = auth.s;
+  const own = await loadEventBundle(supabase, userId, eventId, 0);
+  if (!own) return fail("auth", "This event isn't available.");
+  const draft = await supabase.from("planning_pending_drafts").select("id,draft").eq("event_id", eventId).eq("id", draftId).maybeSingle();
+  if (draft.error || !draft.data) return fail("auth", "This update isn't available.");
+  const proposed = parsed?.data ?? draft.data.draft as PlanningEvent["plan"];
+  if (accept && !attendance && own.event.proposals.some((p) => p.field === "expected_attendance")) {
+    return fail("conflict", "Review the pending attendance change before saving this update.");
+  }
+  if (accept && replacesLegacyCatalogueNotes(own.event.plan.programme, proposed.programme)) {
+    return fail("conflict", "Older library notes are embedded in the programme. Review and reconcile them manually before replacing it.");
+  }
+  const { error } = attendance ? await supabase.rpc("planning_resolve_draft_attendance", { p_draft_id: draftId, p_edited: parsed?.data ?? null, p_proposal_id: attendance.proposalId, p_decision_id: attendance.decisionId, p_reviewed_attendance: attendance.current }) : await supabase.rpc("planning_resolve_draft", { p_draft_id: draftId, p_accept: accept, p_edited: parsed?.data ?? null });
+  if (error) return fromPgError(error);
+  const bundle = await loadEventBundle(supabase, userId, eventId);
+  if (!bundle) return fail("unknown");
+  revalidateLists(eventId);
+  return { ok: true, data: bundle };
+}
+
+export async function transitionDecisionAction(eventId: string, expectedVersion: number, decisionId: string, replacement: string | null, attendance: number | null): Promise<ActionResult<EventBundle>> {
+  if (!isUuid(eventId) || !Number.isInteger(expectedVersion) || expectedVersion < 1 || typeof decisionId !== "string" || decisionId.length < 1 || decisionId.length > 40 ||
+    (replacement !== null && (typeof replacement !== "string" || !replacement.trim() || replacement.trim().length > 500)) ||
+    (attendance !== null && (!Number.isInteger(attendance) || attendance < 1 || attendance > 100000 || replacement === null))) return fail("invalid");
+  const auth = await session();
+  if ("error" in auth) return auth.error;
+  const { supabase, userId } = auth.s;
+  const { error } = await supabase.rpc("planning_transition_decision", { p_event_id: eventId, p_expected_version: expectedVersion, p_decision_id: decisionId, p_replacement: replacement?.trim() ?? null, p_attendance: attendance });
+  if (error) return fromPgError(error);
+  const bundle = await loadEventBundle(supabase, userId, eventId);
+  if (!bundle) return fail("unknown");
+  revalidateLists(eventId);
   return { ok: true, data: bundle };
 }
 
