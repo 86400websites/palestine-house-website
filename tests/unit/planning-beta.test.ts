@@ -62,3 +62,9 @@ test("the official site only links to a separate HTTPS Beta origin", () => {
     assert.equal(betaEntryUrl(bad), null);
   }
 });
+
+test("the web manifest is readable on every deployment", () => {
+  assert.equal(betaRoute("/manifest.webmanifest", betaPolicy(configured)), "public-file");
+  assert.equal(betaRoute("/manifest.webmanifest", betaPolicy({ ...configured, DARB_BETA_USER_IDS: "" })), "public-file");
+  assert.equal(betaRoute("/manifest.webmanifest.bak", betaPolicy(configured)), "blocked");
+});

@@ -28,7 +28,7 @@ See the implementation report §11 (owner steps) and §12 (next development phas
 ## Exact continuation instructions
 1. Unzip `Palestine-House-AI-Updated.zip` (or merge `Palestine-House-AI-Changes-Only.zip` into your clone using `CHANGES-MANIFEST.md`).
 2. `git checkout -b claude/ep1-event-planning` from the latest `main`; copy the files in; `git status` (confirm no `.env*` is staged).
-3. `pnpm install --frozen-lockfile` → `pnpm run typecheck` → `pnpm run lint` → `pnpm run test:unit` → `pnpm run build`.
+3. `pnpm install --frozen-lockfile` → `pnpm run typecheck` → `pnpm run lint` → `pnpm run test:unit` → `pnpm run build`. Darb browser journeys against a throwaway local database: `tests/local-stack/README.md`.
 4. Commit, push the task branch, open the PR; wait for CI and the Vercel Preview.
 5. Apply `supabase/sql/migrations/0035_event_planning.up.sql` to **TEST**, then run `verification/0035_verify_PROD_safe_readonly.sql` and `0035_verify_TEST_db_only.sql` (with three TEST user ids).
 6. Test the Preview; `PLAYWRIGHT_BASE_URL=<preview> pnpm run test:e2e`.

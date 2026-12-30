@@ -6,6 +6,8 @@ import { createClient } from "@/lib/supabase/server";
 import { getMyProfile } from "@/lib/auth/profile";
 import { AI_CONSENT_VERSION, checkAiEligibility, readAiConfig } from "./ai/config";
 import { isValidModelName } from "./ai/gemini";
+import { readableReply } from "./ai/internal-data";
+import { validateReplyChoices } from "./updates";
 import { computeProgress, type PlanProgress } from "./progress";
 import { isStageKey, type StageKey } from "./stages";
 import type {
@@ -19,6 +21,9 @@ import type {
   PlanningMessage,
   PlanningTask,
   Proposal,
+  CatalogueMatch,
+  ReplyExtras,
+  ReplyUpdateStatus,
 } from "./types";
 
 /* Server-side reads for event planning (EP1).
@@ -129,9 +134,27 @@ export function mapMessage(row: MessageRow): PlanningMessage {
     id: row.id,
     clientId: row.client_id,
     role: row.role,
-    content: row.content,
+    // Replies stored before the reader was hardened may still carry plan data.
+    content: row.role === "assistant" ? readableReply(row.content) : row.content,
     status: row.status,
     createdAt: row.created_at,
+  };
+}
+
+/* Choices, Library matches and the update status saved with a reply
+   (migration 0049). The stored JSON is checked again before it is shown. */
+export type ExtrasRow = { message_id: string; choices: unknown; matches: unknown; update_status: string | null };
+
+export function mapExtras(row: ExtrasRow): ReplyExtras {
+  const choices = validateReplyChoices(row.choices);
+  const matches = (Array.isArray(row.matches) ? row.matches : []).filter(
+    (m): m is CatalogueMatch => Boolean(m) && typeof m === "object" && isUuid((m as CatalogueMatch).id) && typeof (m as CatalogueMatch).title === "string" && typeof (m as CatalogueMatch).collection === "string",
+  );
+  const status = (["ok", "partial", "unreadable"] as const).find((s) => s === row.update_status) as ReplyUpdateStatus | undefined;
+  return {
+    ...(choices.length ? { choices } : {}),
+    ...(matches.length ? { catalogueMatches: matches.map((m) => ({ ...m, category: String(m.category ?? "") })) } : {}),
+    ...(status ? { updateStatus: status } : {}),
   };
 }
 
@@ -263,13 +286,17 @@ export async function loadEventBundle(
   if (eventRes.error || !eventRes.data || messageRes.error || taskRes.error) return null;
 
   const messageRows = (messageRes.data ?? []) as MessageRow[];
-  const [draftsRes, historyRes] = includeAuxiliary ? await Promise.all([
+  const replyIds = messageRows.filter((m) => m.role === "assistant").slice(0, 40).map((m) => m.id);
+  const [draftsRes, historyRes, extrasRes] = includeAuxiliary ? await Promise.all([
     supabase.from("planning_pending_drafts").select("id,draft,base_plan,created_at").eq("event_id", eventId).eq("state", "pending").order("created_at", { ascending: false }).limit(20),
     supabase.from("planning_decision_history").select("id,decision,disposition,replacement_id,created_at").eq("event_id", eventId).order("created_at", { ascending: false }).limit(100),
-  ]) : [null, null];
+    // Optional: absent until migration 0049 is applied.
+    replyIds.length ? supabase.from("planning_reply_extras").select("message_id,choices,matches,update_status").eq("event_id", eventId).in("message_id", replyIds) : null,
+  ]) : [null, null, null];
+  const extras = new Map(extrasRes && !extrasRes.error ? ((extrasRes.data ?? []) as ExtrasRow[]).map((row) => [row.message_id, mapExtras(row)]) : []);
   return {
     event: { ...mapEvent(eventRes.data as EventRow), ...(!resourcesRes.error ? { acceptedResources: (resourcesRes.data ?? []).map((r: { resource_id: string; title: string; collection: string; category: string }) => ({ id: r.resource_id, title: r.title, collection: r.collection, category: r.category })) } : {}) },
-    messages: messageRows.slice(0, messageWindow).reverse().map(mapMessage),
+    messages: messageRows.slice(0, messageWindow).reverse().map((row) => ({ ...mapMessage(row), ...extras.get(row.id) })),
     hasOlderMessages: messageRows.length > messageWindow,
     tasks: ((taskRes.data ?? []) as TaskRow[]).map(mapTask),
     ...(draftsRes && !draftsRes.error ? { pendingDrafts: (draftsRes.data ?? []).map((row: { id: string; draft: PlanningEvent["plan"]; base_plan: PlanningEvent["plan"]; created_at: string }) => ({ id: row.id, draft: row.draft, basePlan: row.base_plan, createdAt: row.created_at })) } : {}),

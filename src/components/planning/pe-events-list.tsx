@@ -382,52 +382,49 @@ function CardMenu({
   );
 }
 
-export function RenameDialog({
-  event,
-  onClose,
-  onSaved,
-}: {
+/* The form is mounted afresh for each opening and starts from the title as it
+   was then. It does not follow the event while someone types: a save
+   elsewhere used to reset the text and move the cursor (F17). */
+export function RenameDialog({ event, onClose, onSaved }: {
   event: PlanningEvent | null;
   onClose: () => void;
   onSaved: (id: string, title: string, version: number) => void;
 }) {
-  const [title, setTitle] = React.useState("");
-  const [error, setError] = React.useState<string | null>(null);
-  const [pending, startTransition] = React.useTransition();
+  return event ? <RenameForm key={event.id} event={event} onClose={onClose} onSaved={onSaved} /> : null;
+}
 
-  React.useEffect(() => {
-    setTitle(event?.title ?? "");
+function RenameForm({ event, onClose, onSaved }: { event: PlanningEvent; onClose: () => void; onSaved: (id: string, title: string, version: number) => void }) {
+  const [title, setTitle] = React.useState(event.title);
+  const [error, setError] = React.useState<string | null>(null);
+  const [pending, setPending] = React.useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (pending) return;
+    const next = title.trim();
+    if (!next) return setError("Give your event a title.");
+    if (next === event.title && !event.titleIsProvisional) return onClose();
+    setPending(true);
     setError(null);
-  }, [event]);
+    const res = await updateEventAction(event.id, null, { title: next }).catch(() => null);
+    setPending(false);
+    if (!res) return setError("We couldn't reach the server. Your title is still here: try again.");
+    if (!res.ok) return setError(res.error);
+    onSaved(event.id, next, res.data.version);
+    onClose();
+  }
 
   return (
-    <PeDialog open={Boolean(event)} onClose={onClose} title="Rename event">
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!event) return;
-          const next = title.trim();
-          if (!next) return setError("Give your event a title.");
-          startTransition(async () => {
-            const res = await updateEventAction(event.id, null, { title: next });
-            if (!res.ok) return setError(res.error);
-            onSaved(event.id, next, res.data.version);
-            onClose();
-          });
-        }}
-      >
+    <PeDialog open onClose={() => { if (!pending) onClose(); }} title="Rename event">
+      <form onSubmit={(e) => void submit(e)}>
         <div className="pw-field">
           <label htmlFor="pe-rename">Event title</label>
-          <input id="pe-rename" value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} autoFocus />
+          <input id="pe-rename" dir="auto" value={title} maxLength={120} data-autofocus onChange={(e) => setTitle(e.target.value)} aria-invalid={error ? true : undefined} aria-describedby={error ? "pe-rename-error" : undefined} />
         </div>
-        {error && <p className="pe-form-error" role="alert">{error}</p>}
+        {error && <p id="pe-rename-error" className="pe-form-error" role="alert">{error}</p>}
         <div className="pe-dialog-actions">
-          <button type="button" className="pe-btn pe-btn--secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="pe-btn pe-btn--primary" disabled={pending}>
-            {pending ? "Saving…" : "Save title"}
-          </button>
+          <button type="button" className="pe-btn pe-btn--secondary" disabled={pending} onClick={onClose}>Cancel</button>
+          <button type="submit" className="pe-btn pe-btn--primary" disabled={pending}>{pending ? "Saving…" : "Save title"}</button>
         </div>
       </form>
     </PeDialog>
@@ -447,10 +444,12 @@ export function DeleteDialog({
   const [error, setError] = React.useState<string | null>(null);
   const [pending, startTransition] = React.useTransition();
 
+  // Only another event, or a new opening, clears the tick.
+  const eventId = event?.id ?? null;
   React.useEffect(() => {
     setConfirmed(false);
     setError(null);
-  }, [event]);
+  }, [eventId]);
 
   return (
     <PeDialog

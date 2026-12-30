@@ -47,7 +47,7 @@ export function readAiConfig(env: Env): AiConfig {
     enabled: env.PLANNING_AI_ENABLED === "true",
     apiKey: env.GEMINI_API_KEY?.trim() || null,
     model: env.GEMINI_MODEL?.trim() || null,
-    maxOutputTokens: intFrom(env.GEMINI_MAX_OUTPUT_TOKENS, 2048, 256, 4096),
+    maxOutputTokens: intFrom(env.GEMINI_MAX_OUTPUT_TOKENS, 4096, 256, 8192),
     // Per-user and project-wide limits live in the database policy
     // (planning_ai_policy, migration 0036) — never in request arguments.
     serverKeyPresent: Boolean(env.DARB_TEST_SUPABASE_SECRET_KEY?.trim()),

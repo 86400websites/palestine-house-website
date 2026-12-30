@@ -55,7 +55,7 @@ Notes:
 | `PLANNING_AI_ENABLED` | yes, to enable | unset = **off** | Must be exactly `true`. Set it only after sections 0–2. |
 | `GEMINI_API_KEY` | yes, to enable | — | **Server-only secret.** There is no `NEXT_PUBLIC_` variant and there must never be one. |
 | `GEMINI_MODEL` | **yes** | none | Explicit pinned model name; `*-latest` aliases are refused. Never changed automatically. |
-| `GEMINI_MAX_OUTPUT_TOKENS` | no | `2048` | Range 256–4096. |
+| `GEMINI_MAX_OUTPUT_TOKENS` | no | `4096` | Range 256–8192. A final plan with its update needs the room; a reply cut short loses part of the update. |
 | `PLANNING_AI_PER_MINUTE` | no | `6` | Per-partner limit, enforced in Postgres (max 20). |
 | `PLANNING_AI_PER_DAY` | no | `60` | Per-partner limit (max 500). Keep the total under your project's free daily quota. |
 | `PLANNING_AI_TIMEOUT_MS` / `PLANNING_AI_FIRST_TOKEN_TIMEOUT_MS` | no | `55000` / `20000` | Request and first-token timeouts. |

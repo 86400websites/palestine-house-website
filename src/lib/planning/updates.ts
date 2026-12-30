@@ -9,7 +9,9 @@
    memory.ts turns into a patch for planning_apply_ai_update, which enforces
    the same rules again in the database. */
 
-import { PLAN_SECTION_KEYS, isFactKey, isStageKey, type FactKey, type StageKey } from "./stages";
+import { canonicalSection } from "./plan-tables";
+import { objectEnd } from "./ai/internal-data";
+import { PLAN_SECTION_KEYS, isFactKey, isPlanSectionKey, isStageKey, type FactKey, type StageKey } from "./stages";
 import { redactSensitive } from "./redact";
 import type { PlanningEvent } from "./types";
 
@@ -124,19 +126,81 @@ export function validateFact(key: FactKey, value: unknown): AiFactValue | null {
   }
 }
 
-/* Extract the JSON object from the text after the marker. Accepts a bare
-   object or one wrapped in a ```json fence; anything else yields null. */
-export function extractJsonObject(raw: string): unknown {
-  const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start === -1 || end <= start) return null;
-  try {
-    return JSON.parse(trimmed.slice(start, end + 1));
-  } catch {
-    return null;
+/* Punctuation-only fixes for JSON a model almost got right: typographic
+   quotes used as delimiters, raw line breaks inside strings, and
+   commas before a closing bracket. The words themselves are never altered. */
+function repairJson(text: string): string {
+  let out = "";
+  let inString = false;
+  const source = /"\s*:/.test(text) ? text : text.replace(/[“”„]/g, '"');
+  for (let i = 0; i < source.length; i += 1) {
+    const c = source[i];
+    if (inString) {
+      if (c === "\\") {
+        out += c + (source[i + 1] ?? "");
+        i += 1;
+        continue;
+      }
+      if (c === '"') inString = false;
+      out += c === "\n" ? "\\n" : c === "\r" ? "" : c === "\t" ? "\\t" : c;
+      continue;
+    }
+    if (c === '"') inString = true;
+    if (c === "," && /^\s*[}\]]/.test(source.slice(i + 1))) continue;
+    out += c;
   }
+  return out;
 }
+
+/* A reply that ran out of room ends mid-object. Keep only the top-level
+   members that arrived whole; a half-written value is never used. */
+function completeMembers(text: string): string | null {
+  let depth = 0;
+  let inString = false;
+  let lastComma = -1;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (inString) {
+      if (c === "\\") i += 1;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === "{" || c === "[") depth += 1;
+    else if (c === "}" || c === "]") depth -= 1;
+    else if (c === "," && depth === 1) lastComma = i;
+  }
+  return lastComma === -1 ? null : `${text.slice(0, lastComma)}}`;
+}
+
+function readObject(raw: string): { value: unknown; complete: boolean } {
+  const start = raw.indexOf("{");
+  if (start === -1) return { value: null, complete: false };
+  const attempt = (text: string | null) => {
+    if (text === null) return undefined;
+    for (const candidate of [text, repairJson(text)]) {
+      try {
+        return JSON.parse(candidate) as unknown;
+      } catch {
+        /* try the next form */
+      }
+    }
+    return undefined;
+  };
+  const end = objectEnd(raw, start);
+  const last = raw.lastIndexOf("}");
+  const whole = (end === -1 ? undefined : attempt(raw.slice(start, end))) ??
+    (last > start ? attempt(raw.slice(start, last + 1)) : undefined);
+  if (whole !== undefined) return { value: whole, complete: true };
+  const partial = attempt(completeMembers(raw.slice(start)));
+  return { value: partial ?? null, complete: false };
+}
+
+/* The JSON object in the text after the marker: bare, fenced or lightly
+   malformed. Null when nothing usable can be read. */
+export function extractJsonObject(raw: string): unknown {
+  return readObject(raw).value;
+}
+
+export const PLAN_DRAFT_SECTION_MAX = 4000;
 
 /* A reviewable copy of complete plan sections, separate from automatic memory writes. */
 export function validatePlanDraft(value: unknown): PlanningEvent["plan"] | undefined {
@@ -144,19 +208,45 @@ export function validatePlanDraft(value: unknown): PlanningEvent["plan"] | undef
   const source = value as Record<string, unknown>;
   const entries = PLAN_SECTION_KEYS.flatMap((key) => {
     const raw = source[key];
-    if (typeof raw !== "string" || raw.length > 1600 || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u202A-\u202E\u2066-\u2069]/u.test(raw)) return [];
-    const text = redactSensitive(raw.trim()).text;
-    return text && text.length <= 1600 ? [[key, text] as const] : [];
+    if (typeof raw !== "string" || raw.length > PLAN_DRAFT_SECTION_MAX || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u202A-\u202E\u2066-\u2069]/u.test(raw)) return [];
+    const text = canonicalSection(key, redactSensitive(raw.trim()).text);
+    return text && text.length <= PLAN_DRAFT_SECTION_MAX ? [[key, text] as const] : [];
   });
-  return entries.length > 0 && entries.length <= 4 ? Object.fromEntries(entries) : undefined;
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+/* How the update that came with a reply fared. "none" means the reply had
+   nothing to save; "partial" that some of it was cut off or refused;
+   "unreadable" that there was an update and none of it could be used. The
+   last two are always told to the organiser, never swallowed. */
+export type UpdateStatus = "none" | "ok" | "partial" | "unreadable";
+
+const MAX_UPDATE_CHARS = 48000;
+
+export function readAiUpdate(raw: string | null | undefined): { update: AiUpdate; status: UpdateStatus } {
+  if (raw === null || raw === undefined) return { update: EMPTY_UPDATE, status: "none" };
+  if (raw.length > MAX_UPDATE_CHARS) return { update: EMPTY_UPDATE, status: "unreadable" };
+  const { value, complete } = readObject(raw);
+  if (!value || typeof value !== "object" || Array.isArray(value)) return { update: EMPTY_UPDATE, status: "unreadable" };
+  const update = validateUpdate(value as Record<string, unknown>);
+  if (!complete) return { update, status: "partial" };
+  if (Object.keys(value).length === 0) return { update, status: "none" };
+  // A plan section or detail that was offered and refused must not vanish
+  // without a word.
+  const o = value as Record<string, unknown>;
+  const offered = (v: unknown, known: (k: string) => boolean) =>
+    v && typeof v === "object" && !Array.isArray(v) ? Object.entries(v).filter(([k, x]) => known(k) && x !== null && x !== "").length : 0;
+  const lost =
+    offered(o.plan_draft, isPlanSectionKey) > Object.keys(update.planDraft ?? {}).length ||
+    offered(o.facts, isFactKey) > Object.keys(update.facts).length;
+  return { update, status: lost ? "partial" : "ok" };
 }
 
 export function parseAiUpdate(raw: string | null | undefined): AiUpdate {
-  if (!raw || raw.length > 20000) return EMPTY_UPDATE;
-  const obj = extractJsonObject(raw);
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return EMPTY_UPDATE;
-  const o = obj as Record<string, unknown>;
+  return readAiUpdate(raw).update;
+}
 
+function validateUpdate(o: Record<string, unknown>): AiUpdate {
   const facts: AiUpdate["facts"] = {};
   if (o.facts && typeof o.facts === "object" && !Array.isArray(o.facts)) {
     for (const [k, v] of Object.entries(o.facts as Record<string, unknown>)) {
@@ -199,7 +289,7 @@ export function parseAiUpdate(raw: string | null | undefined): AiUpdate {
 
   const tasks: AiUpdate["tasks"] = [];
   if (Array.isArray(o.tasks)) {
-    for (const t of o.tasks.slice(0, 5)) {
+    for (const t of o.tasks.slice(0, 8)) {
       if (!t || typeof t !== "object") continue;
       const r = t as Record<string, unknown>;
       const title = cleanText(r.title, 300);

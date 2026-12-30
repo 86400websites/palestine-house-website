@@ -33,6 +33,8 @@ export type Decision = {
   status: "confirmed" | "suggested";
   subject?: "attendance";
   value?: number;
+  /* The id of the confirmed decision this one superseded. */
+  replaces?: string;
 };
 
 export type OpenQuestion = { id: string; text: string; stage: StageKey };
@@ -87,12 +89,17 @@ export type EventBundle = {
   decisionHistory?: DecisionHistory[];
 };
 
-export type PendingPlanDraft = { id: string; draft: PlanningEvent["plan"]; basePlan: PlanningEvent["plan"]; createdAt: string };
+export type PendingPlanDraft = { id: string; draft: PlanningEvent["plan"]; basePlan: PlanningEvent["plan"]; createdAt: string; baseVersion?: number };
 export type DecisionHistory = { id: string; decision: Decision; disposition: "superseded" | "withdrawn"; replacementId: string | null; createdAt: string };
 
 export type MessageRole = "user" | "assistant" | "guide";
 
-export type PlanningMessage = {
+/* What came with a reply besides its text, kept so a refresh loses nothing. */
+export type CatalogueMatch = { id: string; title: string; collection: string; category: string; description?: string; sample?: boolean };
+export type ReplyUpdateStatus = "none" | "ok" | "partial" | "unreadable";
+export type ReplyExtras = { choices?: string[]; catalogueMatches?: CatalogueMatch[]; updateStatus?: ReplyUpdateStatus };
+
+export type PlanningMessage = ReplyExtras & {
   id: string;
   clientId: string;
   role: MessageRole;
@@ -174,7 +181,10 @@ export type AgentStreamEvent =
       planDraft?: PlanningEvent["plan"];
       planDraftBaseVersion?: number;
       draftStored?: boolean;
-      catalogueMatches?: { id: string; title: string; collection: string; category: string }[];
+      catalogueMatches?: CatalogueMatch[];
+      /* How the plan update inside the reply fared; "partial" and
+         "unreadable" are shown with a way to ask for it again. */
+      updateStatus?: ReplyUpdateStatus;
       /* Set when the message had already been answered (a resend): the saved
          reply, so nothing is generated twice. */
       duplicate?: boolean;

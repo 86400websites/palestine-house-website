@@ -1,6 +1,7 @@
 import "server-only";
 import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
+import { contactsForCaller } from "./privileged";
 import { isCollection, type PlCollection } from "./collections";
 import { isFileRole } from "./files";
 import type {
@@ -122,8 +123,13 @@ export const getLibraryEntries = cache(async (): Promise<PlLibraryRead> => {
     const supabase = await createClient();
     const { data, error } = await supabase.rpc("get_program_library_entries");
     if (error || !Array.isArray(data)) return { ok: false };
-    const entries = (data as EntryRow[])
-      .map(toEntry)
+    const rows = data as EntryRow[];
+    /* Since 0050 the listing carries no email or mobile: they are read by the
+       server for this caller. Before 0050 the listing still has them and the
+       other function does not exist, so either order of deploy works. */
+    const contacts = rows.some((r) => r.email || r.mobile) ? null : await contactsForCaller();
+    const entries = rows
+      .map((r) => toEntry({ ...r, ...contacts?.get(r.id) }))
       .filter((e): e is PlEntry => e !== null);
     return { ok: true, entries };
   } catch {

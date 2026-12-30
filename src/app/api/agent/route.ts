@@ -8,12 +8,17 @@ import { AiProviderError, type AiProviderErrorCode } from "@/lib/planning/ai/pro
 import { StreamSplitter } from "@/lib/planning/ai/stream-split";
 import { buildSystemInstruction } from "@/lib/planning/ai/system-instruction";
 import { explicitAttendance, explicitAttendanceExperimentEnabled, isExplicitAttendanceChange } from "@/lib/planning/explicit-facts";
-import { catalogueContext, rankCatalogue, selectCatalogueIds, wantsCatalogue, type CatalogueItem } from "@/lib/planning/catalogue";
+import { catalogueCard, catalogueContext, matchesForReply, rankCatalogue, selectCatalogueIds, wantsCatalogue, type CatalogueItem } from "@/lib/planning/catalogue";
 import { buildModelContext, mergeAiUpdate, selectRecentMessages } from "@/lib/planning/memory";
+import { isRtlText } from "@/lib/planning/format";
+import { asksForActions, outstandingTasks } from "@/lib/planning/open-items";
+import { requestedChanges } from "@/lib/planning/reconcile";
 import { computeProgress } from "@/lib/planning/progress";
-import { getPlanningSession, isUuid, loadEventBundle, readServerAiConfig } from "@/lib/planning/queries";
+import { getPlanningSession, isUuid, loadEventBundle, mapExtras, readServerAiConfig, type ExtrasRow } from "@/lib/planning/queries";
+import { isVersionConflict, SAVE_TIMEOUT_MS } from "@/lib/planning/version-conflict";
 import { redactSensitive } from "@/lib/planning/redact";
-import { choicesForReply, parseAiUpdate } from "@/lib/planning/updates";
+import { readableReply } from "@/lib/planning/ai/internal-data";
+import { choicesForReply, readAiUpdate } from "@/lib/planning/updates";
 import type { AgentErrorCode, AgentStreamEvent } from "@/lib/planning/types";
 
 /* POST /api/agent — the Event Planning Assistant (EP1).
@@ -64,6 +69,9 @@ const bodySchema = z
   })
   .strict()
   .refine(({ clientMessageId, assistantClientId }) => clientMessageId !== assistantClientId);
+
+/* "Choose Review plan update" and the like: a promise that an update came. */
+const POINTS_TO_UPDATE = /review (?:the |your )?plan update|راجع(?:وا)? تحديث الخطة/iu;
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
@@ -223,15 +231,19 @@ export async function POST(request: NextRequest) {
       // A client may have lost the completed response after the draft was
       // saved. Re-expose it without issuing a second provider request.
       const pending = claim.turn_id ? await supabase.from("planning_pending_drafts").select("id").eq("event_id", eventId).eq("turn_id", claim.turn_id).eq("state", "pending").maybeSingle() : null;
+      const saved = await supabase.from("planning_messages").select("id").eq("event_id", eventId).eq("client_id", assistantClientId).eq("role", "assistant").maybeSingle();
+      const savedId = saved.data ? (saved.data as { id: string }).id : null;
+      const kept = savedId ? await supabase.from("planning_reply_extras").select("message_id,choices,matches,update_status").eq("message_id", savedId).maybeSingle() : null;
       const done: AgentStreamEvent = {
+        ...(kept && !kept.error && kept.data ? mapExtras(kept.data as ExtrasRow) : {}),
         type: "done",
-        messageId: null,
+        messageId: savedId,
         clientId: assistantClientId,
         event: bundle?.event ?? null,
         tasks: bundle?.tasks ?? null,
         memorySaved: claim.memory_saved,
         duplicate: true,
-        reply: claim.assistant_content ?? undefined,
+        reply: claim.assistant_content ? readableReply(claim.assistant_content) : undefined,
         draftStored: Boolean(pending && !pending.error && pending.data),
       };
       return new Response(`${JSON.stringify(done)}\n`, {
@@ -248,6 +260,7 @@ export async function POST(request: NextRequest) {
 
   // Load the authorised context from the database (never from the client).
   let bundle = await loadEventBundle(supabase, user.id, eventId, 40);
+  const retired = (bundle?.decisionHistory ?? []).map((h) => h.decision);
   if (!bundle) {
     await server.rpc("planning_server_finish_ai_turn", {
       p_user_id: user.id, p_turn_id: turnId, p_status: "failed", p_assistant_client_id: null,
@@ -291,14 +304,18 @@ export async function POST(request: NextRequest) {
   }
   // The curated TEST projection is optional. Failure leaves ordinary planning
   // available; the full Program member RPC is never used for model context.
+  const accepted = bundle.event.acceptedResources ?? [];
   let matches: CatalogueItem[] = [];
-  let currentAccepted: NonNullable<typeof bundle.event.acceptedResources> = [];
+  let currentAccepted = accepted;
   if (wantsCatalogue(message)) {
     try {
       const result = await server.rpc("darb_ai_catalogue_read");
       if (!result.error) {
-        matches = rankCatalogue(message, result.data);
-        currentAccepted = (bundle.event.acceptedResources ?? []).filter((item) => {
+        const theme = [bundle.event.title, bundle.event.category, bundle.event.purpose, bundle.event.audience, bundle.event.description].filter(Boolean).join(" ");
+        matches = rankCatalogue(message, result.data, theme);
+        // A resource withdrawn from the Library is not recommended again. It
+        // stays in the plan until the organiser removes it.
+        currentAccepted = accepted.filter((item) => {
           const current = selectCatalogueIds([item.id], result.data)?.[0];
           return current?.title === item.title && current.collection === item.collection && current.category === item.category;
         });
@@ -307,9 +324,11 @@ export async function POST(request: NextRequest) {
       // No catalogue data is required for a normal assistant turn.
     }
   }
+  const requested = requestedChanges(message, bundle.event);
   const systemInstruction = buildSystemInstruction(
-    buildModelContext({ ...bundle.event, acceptedResources: currentAccepted }, bundle.tasks, computeProgress(bundle.event, bundle.tasks)),
+    buildModelContext({ ...bundle.event, acceptedResources: currentAccepted }, bundle.tasks, computeProgress(bundle.event, bundle.tasks), requested),
   ) + catalogueContext(matches);
+  const organiserWords = history.filter((m) => m.role === "user").slice(-12).map((m) => m.content).concat(message).join("\n");
 
   const provider = createGeminiProvider({ apiKey: config.apiKey!, model: config.model! });
   const upstream = new AbortController();
@@ -347,6 +366,8 @@ export async function POST(request: NextRequest) {
       const splitter = new StreamSplitter();
       let failure: { code: AgentErrorCode; retryable: boolean; reason: string } | null = null;
 
+      let finishReason: string | null = null;
+
       send({ type: "start", turnId });
       try {
         const gen = provider.streamChat({
@@ -355,7 +376,13 @@ export async function POST(request: NextRequest) {
           maxOutputTokens: config.maxOutputTokens,
           signal: upstream.signal,
         });
-        for await (const piece of gen) {
+        while (true) {
+          const step = await gen.next();
+          if (step.done) {
+            finishReason = step.value.finishReason;
+            break;
+          }
+          const piece = step.value;
           if (firstToken) {
             clearTimeout(firstToken);
             firstToken = null;
@@ -437,7 +464,12 @@ export async function POST(request: NextRequest) {
       // Then the structured memory: validated, merged against the LATEST
       // saved copy, applied once; one retry on a concurrent edit.
       let memorySaved = true;
-      const update = parseAiUpdate(end.updateJson);
+      const read = readAiUpdate(end.updateJson);
+      const update = read.update;
+      // A reply that ran out of room before its plan data, or that points to
+      // an update it did not include, is reported instead of passing quietly.
+      const missingUpdate = end.updateJson === null && (finishReason === "MAX_TOKENS" || POINTS_TO_UPDATE.test(replyText));
+      const updateStatus = missingUpdate ? "unreadable" as const : read.status;
       let draftBaseVersion = bundle.event.version;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const latest = await loadEventBundle(supabase, user.id, eventId, 0);
@@ -445,20 +477,25 @@ export async function POST(request: NextRequest) {
           memorySaved = false;
           break;
         }
-        const merged = mergeAiUpdate(latest.event, update, () => crypto.randomUUID(), message);
+        const merged = mergeAiUpdate(latest.event, update, () => crypto.randomUUID(), message, { organiserWords, tasks: latest.tasks, retired });
+        // Asked what is left, the plan itself knows: anything still missing
+        // becomes a suggested task even when the model lists it only in prose.
+        const tasks = asksForActions(message)
+          ? [...outstandingTasks(latest.event, [...latest.tasks, ...merged.tasks.map((t) => ({ title: t.title, status: "suggested" as const }))], isRtlText(message)).slice(0, 3), ...merged.tasks].slice(0, 5)
+          : merged.tasks;
         const { data: applied, error: applyError } = await server.rpc("planning_server_apply_ai_update", {
           p_user_id: user.id,
           p_turn_id: turnId,
           p_expected_version: latest.event.version,
           p_patch: merged.patch,
-          p_tasks: merged.tasks,
-        });
+          p_tasks: tasks,
+        }).abortSignal(AbortSignal.timeout(SAVE_TIMEOUT_MS));
         if (!applyError) {
           const row = Array.isArray(applied) ? applied[0] : applied;
           if (latest.event.version === bundle.event.version && typeof row?.version === "number") draftBaseVersion = row.version;
           break;
         }
-        if (applyError.code !== "40001" || attempt === 1) {
+        if (!isVersionConflict(applyError) || attempt === 1) {
           memorySaved = false;
           console.error(`[agent] memory_update_failed code=${applyError.code ?? "unknown"}`);
           break;
@@ -472,6 +509,15 @@ export async function POST(request: NextRequest) {
           draftStored = !stored.error && typeof stored.data === "string";
         } catch { /* The response is usable, but the proposed draft is temporary. */ }
       }
+      const offered = choicesForReply(replyText, update.choices.length ? update.choices : end.inlineChoices);
+      const cards = matchesForReply(replyText, matches, accepted, message).map((item) => catalogueCard(item, isRtlText(replyText)));
+      if (offered.length || cards.length || updateStatus === "partial" || updateStatus === "unreadable") {
+        // Kept with the reply so a refresh loses nothing. Optional: without
+        // migration 0049 they simply last until the page is left.
+        await server.rpc("planning_server_store_reply_extras", {
+          p_user_id: user.id, p_turn_id: turnId, p_choices: offered, p_matches: cards, p_update_status: updateStatus,
+        }).then(({ error }) => { if (error && error.code !== "PGRST202") console.error(`[agent] extras_failed code=${error.code ?? "unknown"}`); }, () => {});
+      }
       const fresh = await loadEventBundle(supabase, user.id, eventId, 0);
       send({
         type: "done",
@@ -480,11 +526,12 @@ export async function POST(request: NextRequest) {
         event: fresh?.event ?? null,
         tasks: fresh?.tasks ?? null,
         memorySaved,
-        choices: choicesForReply(replyText, update.choices).length ? choicesForReply(replyText, update.choices) : undefined,
+        choices: offered.length ? offered : undefined,
         planDraft: draftStored ? undefined : update.planDraft,
         planDraftBaseVersion: !draftStored && update.planDraft ? draftBaseVersion : undefined,
         draftStored,
-        catalogueMatches: matches.map(({ id, title, collection, category }) => ({ id, title, collection, category })),
+        catalogueMatches: cards.length ? cards : undefined,
+        updateStatus,
       });
       if (!closed) {
         closed = true;

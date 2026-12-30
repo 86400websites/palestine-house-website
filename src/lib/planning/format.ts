@@ -2,11 +2,11 @@
    the rest of the site. Every formatter returns null for a missing value so
    the UI can say "Not decided yet" instead of inventing one. */
 
-export function formatEventDate(date: string | null): string | null {
+export function formatEventDate(date: string | null, arabic = false): string | null {
   if (!date) return null;
   const d = new Date(`${date}T12:00:00Z`);
   if (Number.isNaN(d.getTime())) return null;
-  return new Intl.DateTimeFormat("en-GB", {
+  return new Intl.DateTimeFormat(arabic ? "ar-u-nu-latn" : "en-GB", {
     weekday: "short",
     day: "numeric",
     month: "long",

@@ -1,5 +1,7 @@
 # Migration 0047 — TEST review package
 
+> **Superseded on 29 December 2026.** Use [`0049-TEST-APPLICATION-GUIDE.md`](./0049-TEST-APPLICATION-GUIDE.md): 0047 is applied only together with 0049, 0050 and 0051. The text below is kept as the record of the earlier review.
+
 **Status: NO-GO pending review of the revised SQL.** The previously reproduced price-per-guest classification, structured text/value conflict and legacy-reconciliation failures were corrected and retested locally. The revised SQL has not yet been independently reviewed or tested with genuinely concurrent database sessions. TEST's possible legacy conflicts still need individual owner review. Do not apply 0047 merely because these queries run successfully.
 
 The owner has reported that TEST already has 0044, 0046 and 0048; this package does not independently verify hosted state. The migration depends on the existing 0035/0036 planning and authentication functions and 0046 draft objects. It can be reviewed against the actual TEST order (0044 → 0046 → 0048 → 0047); it does **not** require experimental 0045. Keep 0045 disabled.

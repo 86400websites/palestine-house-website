@@ -23,6 +23,13 @@ import { isFileRole, safeDownloadName } from "./files";
                             the very one whose bytes were checked at upload.
                             Its sign() mints ONE 60-second URL for that exact
                             object version.
+     contactsForCaller      the contact details of visible entries, for the
+                            signed-in caller's own library page (0050, Darb
+                            review 2026-12). The member listing RPC no longer
+                            returns them, so a session calling the database
+                            directly gets none; the service-only
+                            program_library_contacts_for_user() re-checks
+                            approval and visibility for that same user.
      attestUploadForCaller  an approved admin's upload: sealed, checked by
                             the caller's own code, then accepted. Only the
                             service role can seal or accept, so an admin
@@ -31,7 +38,7 @@ import { isFileRole, safeDownloadName } from "./files";
 
    A fresh client per call, so nothing is shared between requests or users;
    no session is held; "server-only" keeps it out of every client bundle; and
-   only file-access.ts and admin-actions.ts may import this module (ESLint
+   only file-access.ts, admin-actions.ts and data.ts may import this module (ESLint
    no-restricted-imports, eslint.config.mjs). Every path fails closed. Nothing
    it returns reaches a browser except a signed URL, which the file route
    hands over as a 303 and the cover route uses server-side.
@@ -76,6 +83,26 @@ export function attestationAvailable(): boolean {
   if (keyConfigured()) return true;
   console.error("[program-library] SUPABASE_SECRET_KEY is not set: uploads are refused");
   return false;
+}
+
+// ---------------------------------------------------------------------------
+// Contact details, for the caller's own library page.
+// ---------------------------------------------------------------------------
+
+export type PlContact = { email: string | null; mobile: string | null };
+
+/* Null when they cannot be read: the library still works without them. */
+export async function contactsForCaller(): Promise<Map<string, PlContact> | null> {
+  const session = await createSessionClient();
+  const {
+    data: { user },
+  } = await session.auth.getUser();
+  if (!user || !keyConfigured()) return null;
+  const { data, error } = await secretClient()!.rpc("program_library_contacts_for_user", { p_user: user.id });
+  if (error || !Array.isArray(data)) return null;
+  return new Map(
+    (data as ({ id: string } & PlContact)[]).map((r) => [r.id, { email: r.email, mobile: r.mobile }]),
+  );
 }
 
 // ---------------------------------------------------------------------------

@@ -92,6 +92,11 @@ const nextConfig: NextConfig = {
        Server Actions only; no route, header or CSP value changes. */
     serverActions: { bodySizeLimit: "4.5mb" },
   },
+  /* The Word export reads the brand lockup from disk, so the file has to
+     travel with that one function (Darb, 2026-12). */
+  outputFileTracingIncludes: {
+    "/api/planning/[eventId]/word": ["./public/assets/logo/ph-logo-lockup.png"],
+  },
   images: {
     /* AVIF first, WebP fallback — ~20-30% smaller for the illustrated PNG art,
        a CWV/LCP win on the image-heavy marketing pages. Optimised images are

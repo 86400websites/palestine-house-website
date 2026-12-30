@@ -32,7 +32,7 @@ test("printable plan keeps selected resources separate from the timed schedule",
   const event = makeEvent({ startTime: "18:00", endTime: "21:00", plan: { programme: "Welcome | 30\nFilm | 90\nDiscussion | 60" },
     acceptedResources: [{ id: "film-1", title: "[Sample] Olive film", collection: "films", category: "film" }] });
   const html = renderToStaticMarkup(<PwToastProvider><PePlanDocument event={event} tasks={[]} /></PwToastProvider>);
-  assert.match(html, /Total scheduled minutes: 180/);
+  assert.match(html, /Total scheduled minutes<\/th><td[^>]*><bdi>180</);
   assert.match(html, /18:00/);
   assert.match(html, /\[Sample\] Olive film/);
 });

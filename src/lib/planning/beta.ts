@@ -50,6 +50,8 @@ export function betaRoute(path: string, policy = betaPolicy()) {
   }
 
   if (path === "/darb-beta") return "entry-page";
+  // Linked from every page. It holds the site's name, colours and icon only.
+  if (path === "/manifest.webmanifest") return "public-file";
   if (path === "/") return "entry";
   if (!policy.ready) return api ? "unavailable" : "entry";
   if (/^\/(setup|operate|program|support)\/[a-z0-9-]+\/guide$/i.test(path) || path === "/privacy") return "official-resource";

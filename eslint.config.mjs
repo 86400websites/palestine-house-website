@@ -32,7 +32,9 @@ const eslintConfig = [
     // that need it may import that module. D-PL1F-a (2026-12-24) adds one more
     // reader, src/lib/resend/notify-admins.ts, which hands nothing back.
     files: ["src/**/*.{ts,tsx,js,jsx,mjs}", "tests/**/*.{ts,tsx,js,mjs}", "scripts/**/*.{ts,js,mjs}"],
-    ignores: ["src/lib/program-library/file-access.ts", "src/lib/program-library/admin-actions.ts"],
+    // data.ts joined them with migration 0050: the member listing no longer
+    // returns contact details, so the page reads them through the server.
+    ignores: ["src/lib/program-library/file-access.ts", "src/lib/program-library/admin-actions.ts", "src/lib/program-library/data.ts"],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -41,7 +43,7 @@ const eslintConfig = [
             {
               regex: "(^|/)privileged(\\.[cm]?[jt]sx?)?$",
               message:
-                "privileged.ts holds the Supabase secret key (D-PL1-c): only file-access.ts and admin-actions.ts may import it.",
+                "privileged.ts holds the Supabase secret key (D-PL1-c): only file-access.ts, admin-actions.ts and data.ts may import it.",
             },
           ],
         },

@@ -25,7 +25,7 @@ window.fetch = async (input, init) => {
     : "For your food and storytelling evening, welcome local guests at shared tables and introduce each dish with a short personal story. Would you prefer brief stories or a hosted conversation?";
   bundle.messages = [...bundle.messages.filter((m) => m.clientId !== body.assistantClientId), { id: body.assistantClientId, clientId: body.assistantClientId, role: "assistant", content: response, status: "complete", createdAt: stamp }];
   const draftId = `draft-${body.assistantClientId}`;
-  bundle.pendingDrafts = [...(bundle.pendingDrafts ?? []).filter((d) => d.id !== draftId), { id: draftId, draft: { programme: "Welcome | 30\nShared dinner | 90\nStories | 60" }, basePlan: bundle.event.plan, baseVersion: bundle.event.version, createdAt: stamp } as (NonNullable<typeof bundle.pendingDrafts>[number] & { baseVersion: number })];
+  bundle.pendingDrafts = [...(bundle.pendingDrafts ?? []).filter((d) => d.id !== draftId), { id: draftId, draft: { programme: `Welcome | 30\nShared dinner | 90\nStories | ${50 + bundle.messages.length}` }, basePlan: bundle.event.plan, baseVersion: bundle.event.version, createdAt: stamp } as (NonNullable<typeof bundle.pendingDrafts>[number] & { baseVersion: number })];
   write(bundle);
   const lines = [
     { type: "start", turnId: "mock-turn" },

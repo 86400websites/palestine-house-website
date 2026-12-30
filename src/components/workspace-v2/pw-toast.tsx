@@ -54,6 +54,7 @@ export function PwToastProvider({ children }: { children: React.ReactNode }) {
       <div
         className={`pw-toast${message ? " is-visible" : ""}`}
         role="status"
+        dir="auto"
         aria-live="polite"
       >
         {message}

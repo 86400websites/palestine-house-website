@@ -13,7 +13,7 @@ export async function middleware(request: NextRequest) {
   if (route === "blocked" || (!read && route !== "normal")) return new NextResponse(null, { status: 404 });
   if (route === "official-resource") return NextResponse.redirect(new URL(request.nextUrl.pathname, OFFICIAL_SITE_ORIGIN));
   if (route === "entry") return NextResponse.redirect(new URL("/darb-beta", request.url));
-  if (route === "entry-page") return NextResponse.next();
+  if (route === "entry-page" || route === "public-file") return NextResponse.next();
   return await updateSession(request);
 }
 

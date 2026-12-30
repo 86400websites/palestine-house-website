@@ -47,3 +47,16 @@ export async function deleteTaskAction() { return { ok: true, data: {} }; }
 export async function saveGuidedAnswerAction() { return { ok: false, code: "unknown", error: "Guided mode is not simulated." }; }
 export async function removeCatalogueAction() { return { ok: false, code: "unknown", error: "Not simulated." }; }
 export async function transitionDecisionAction() { return { ok: false, code: "unknown", error: "0047 is not simulated." }; }
+/* Saves or dismisses one review, as the 0049 transaction does. */
+export async function applyReviewAction(input: { expectedVersion: number; patch: EventPatch; acceptDrafts: string[]; dismissDrafts: string[] }) {
+  const bundle = read();
+  if (input.expectedVersion !== bundle.event.version) return { ok: false, code: "conflict", error: "The event changed. Please request an updated suggestion." };
+  const saved = Object.keys(input.patch).length ? await updateEventAction(id, input.expectedVersion, input.patch) : null;
+  if (saved && !saved.ok) return saved;
+  const next = read();
+  const done = new Set([...input.acceptDrafts, ...input.dismissDrafts]);
+  next.pendingDrafts = next.pendingDrafts?.filter((d) => !done.has(d.id));
+  write(next);
+  return { ok: true, data: next };
+}
+export async function dismissReplyExtrasAction() { return { ok: true, data: null }; }

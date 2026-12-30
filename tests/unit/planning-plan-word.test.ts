@@ -6,6 +6,7 @@ import { parseAiUpdate } from "../../src/lib/planning/updates";
 import { buildModelContext, mergeAiUpdate } from "../../src/lib/planning/memory";
 import { buildPlanWord } from "../../src/lib/planning/plan-word";
 import { buildWordContent } from "../../src/lib/planning/plan-word-content";
+import { reviewItems } from "../../src/lib/planning/review";
 import { computeProgress } from "../../src/lib/planning/progress";
 import { makeEvent, task } from "./planning-fixtures";
 
@@ -38,18 +39,18 @@ test("Word reports an unscheduled gap, derived times and current per-person budg
   const event = makeEvent({ startTime: "18:00", endTime: "21:00", budgetAmount: 1500, currency: "GBP", expectedAttendance: 100,
     plan: { event_day: "Welcome | 30\nStories | 25\nDinner | 60\nConversation | 35", budget_breakdown: "Food | 1000 | estimate\nVenue | 250 | confirmed" } });
   const { value } = await mammoth.extractRawText({ buffer: buildPlanWord(event, [], new Date("2026-12-22"), "en") });
-  assert.match(value, /Minutes not yet scheduled:\s*30/);
+  assert.match(value, /30 minutes are not scheduled yet/);
   assert.match(value, /18:00/);
   assert.match(value, /20:30/);
   assert.match(value, /Total budget per attendee\s*£15/);
-  assert.match(value, /Remaining budget after listed costs/);
+  assert.match(value, /Remaining budget\s*£250/);
 });
 
 test("document preparation date does not become the unknown event date", () => {
   const event = makeEvent({ title: "New event", titleIsProvisional: true, eventDate: null });
   const content = buildWordContent(event, [], new Date("2026-12-28T12:00:00Z"), "en");
-  assert.equal(content.summary.some(([label]) => label === "Date"), false);
-  assert.ok(content.sections.some((section) => section.lines?.some((line) => line.includes("Confirm the event date"))));
+  assert.equal(content.summary.find(([label]) => label === "Date")![1], "To be confirmed");
+  assert.ok(content.sections.some((section) => section.lines?.some((line) => line.text.includes("Confirm the event date"))));
 });
 
 test("current attendance and active decisions agree between saved context and Word", async () => {
@@ -103,7 +104,7 @@ test("Word opens as editable text, with Arabic direction and saved decisions onl
   assert.ok(value.includes(programme));
   assert.ok(value.includes("يقدّم النقاش مضيف الأمسية"));
   assert.match(value, /Confirm the host/);
-  assert.match(value, /القرارات المفتوحة والخطوات التالية\s+.*Who will provide subtitles\?/);
+  assert.match(value, /القرارات المفتوحة والخطوات التالية\s[\s\S]*Who will provide subtitles\?/);
   assert.doesNotMatch(value, /Not decided yet|Event plan|Budget breakdown/);
   assert.doesNotMatch(value, /Unapproved/);
   assert.match(doc.toString("utf8"), /<w:pStyle w:val="Title"\/><w:bidi\/><w:jc w:val="left"\/>/);
@@ -126,9 +127,9 @@ test("saved schedule and budget rows become editable tables with checked totals"
   const doc = buildPlanWord(event, []);
   const { value } = await mammoth.extractRawText({ buffer: doc });
   assert.match(value, /Total scheduled minutes\s+65/);
-  assert.match(value, /Total of listed costs\s+GBP\s+105\.30/);
-  assert.match(value, /exceed the saved budget by GBP\s+5\.30/);
-  assert.match(value, /exceed the event time window/);
+  assert.match(value, /Total of listed costs\s+£105\.30/);
+  assert.match(value, /exceed the saved budget by £5\.30/);
+  assert.match(value, /5 minutes outside the event times/);
   assert.match(value, /includes estimates/);
   assert.doesNotMatch(value, /Promotion and audience communication/);
   assert.match(doc.toString("utf8"), /<w:tblHeader\/>/);
@@ -136,7 +137,7 @@ test("saved schedule and budget rows become editable tables with checked totals"
   const corrected = makeEvent({ ...event, plan: { event_day: "Welcome | 10\nHands-on activity | 40", budget_breakdown: "Room | 70.10 | confirmed\nMaterials | 15.20 | estimate" } });
   const { value: latest } = await mammoth.extractRawText({ buffer: buildPlanWord(corrected, []) });
   assert.match(latest, /Total scheduled minutes\s+50/);
-  assert.match(latest, /Total of listed costs\s+GBP\s+85\.30/);
+  assert.match(latest, /Total of listed costs\s+£85\.30/);
   assert.doesNotMatch(latest, /105\.30|exceed/);
 });
 
@@ -159,4 +160,29 @@ test("AI plan drafts preserve table rows and require separate organiser approval
   const event = makeEvent({ plan: { event_day: "Welcome | 20" } });
   assert.deepEqual(mergeAiUpdate(event, update, () => "test").patch, {});
   assert.equal(parseAiUpdate('{"plan_draft":{"event_day":null}}').planDraft, undefined);
+});
+
+test("an English plan and an Arabic plan each keep every paragraph in its own direction", () => {
+  const event = makeEvent({ title: "ليالي الطعام الفلسطيني", purpose: "تعريف الجيران بالمطبخ الفلسطيني", plan: { logistics: "Doors open at 18:00 at Palestine House." } });
+  const xml = buildPlanWord(event, []).toString("utf8");
+  const para = (words: string) => [...xml.matchAll(/<w:p>(?:(?!<\/w:p>).)*<\/w:p>/gs)].map((m) => m[0]).find((p) => p.includes(words))!;
+  assert.match(para("تعريف الجيران"), /<w:bidi\/><w:jc w:val="left"\/>/);
+  assert.doesNotMatch(para("Doors open"), /<w:bidi\/>/);
+});
+
+test("changes still waiting for approval are named in the export and never applied to it", async () => {
+  const event = makeEvent({ expectedAttendance: 50, budgetAmount: 1500, currency: "GBP", proposals: [{ id: "p", field: "expected_attendance", value: 100 }] });
+  const pending = reviewItems(event, [{ id: "d", draft: { programme: "Dinner | 60" }, basePlan: {}, createdAt: "2026-12-29" }], []);
+  const { value } = await mammoth.extractRawText({ buffer: buildPlanWord(event, [], new Date("2026-12-29"), "en", { pending }) });
+  assert.match(value, /Not included in this plan: changes waiting for your approval/);
+  assert.match(value, /Expected attendance: 50 to 100/);
+  assert.match(value, /£30/); assert.doesNotMatch(value, /£15|Dinner/);
+});
+
+test("a logo is embedded when there is one, and the file opens without it", async () => {
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const withLogo = buildPlanWord(makeEvent({}), [], new Date(), "en", { logo: png });
+  assert.match(withLogo.toString("latin1"), /word\/media\/logo\.png/);
+  await mammoth.extractRawText({ buffer: withLogo });
+  assert.doesNotMatch(buildPlanWord(makeEvent({}), [], new Date(), "en", { logo: Buffer.from("not an image") }).toString("latin1"), /media/);
 });

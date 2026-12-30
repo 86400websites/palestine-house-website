@@ -7,7 +7,9 @@ import { setEventStatusAction } from "@/lib/planning/actions";
 import { COMMON_CURRENCIES } from "@/lib/planning/guided";
 import { stageOf } from "@/lib/planning/stages";
 import { STATUS_LABELS, type EventPatch, type EventStatus } from "@/lib/planning/types";
-import { ProposalList, recommendedAction } from "./pe-glance";
+import { PeNextStep } from "./pe-glance";
+import { PeReviewCard } from "./pe-review";
+import { PeSaveIssues } from "./pe-save-guard";
 import { PeDialog } from "./pe-primitives";
 import { useWorkspace } from "./pe-workspace-context";
 
@@ -16,7 +18,7 @@ export function PeEventDetails({ open, onClose, onTasks }: {
   onClose: () => void;
   onTasks: () => void;
 }) {
-  const { event, tasks, progress, save, reload } = useWorkspace();
+  const { event, tasks, save, reload, queue } = useWorkspace();
   const [patch, setPatch] = React.useState<EventPatch>({});
   const [status, setStatus] = React.useState<EventStatus | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -39,6 +41,7 @@ export function PeEventDetails({ open, onClose, onTasks }: {
   }
 
   function cancel() {
+    if (error) queue.discard();
     setPatch({});
     setStatus(null);
     setError(null);
@@ -51,7 +54,10 @@ export function PeEventDetails({ open, onClose, onTasks }: {
     startTransition(async () => {
       if (Object.keys(patch).length > 0) {
         if (!await save(patch)) {
-          setError("The details couldn’t be saved. Review your changes and try again.");
+          // The edits stay in the save queue, which shows what each one needs.
+          const { conflicts, invalid, failed } = queue.state();
+          setError(conflicts.length ? "A detail was also changed in another window. Choose which version to keep below."
+            : Object.values(invalid)[0] ?? failed ?? "The details couldn’t be saved. Your changes are kept here. Try again.");
           return;
         }
         setPatch({});
@@ -139,8 +145,9 @@ export function PeEventDetails({ open, onClose, onTasks }: {
           </div>
         </form>
 
-        <ProposalList />
-        <div className="pe-modal-next"><h3>Next recommended step</h3><p dir="auto">{recommendedAction(event, progress)}</p></div>
+        <PeSaveIssues />
+        <PeReviewCard />
+        <PeNextStep />
         <details className="pe-disclosure">
           <summary>Confirmed decisions <small>{confirmed.length}</small></summary>
           {confirmed.length ? <ul>{confirmed.map((decision) => <li key={decision.id} dir="auto">{decision.text}</li>)}</ul>

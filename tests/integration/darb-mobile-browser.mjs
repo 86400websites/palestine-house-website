@@ -29,9 +29,10 @@ const server = createServer((req,res) => {
 });
 await new Promise((resolve) => server.listen(0,"127.0.0.1",resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
-const browser = await chromium.launch({ executablePath:"C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless:true });
+const browser = await chromium.launch({ executablePath:process.env.CHROMIUM ?? "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless:true });
 try {
   const page = await browser.newPage({ viewport:{ width:390,height:844 }, acceptDownloads:true });
+  page.setDefaultTimeout(8000);
   await page.route("**/*", (route) => route.request().url().startsWith(base) ? route.continue() : route.abort());
   await page.goto(`${base}/my-events`);
   if (!process.argv.includes("--before")) await page.screenshot({ path:path.join(output,"after-my-events-390.png"), fullPage:true, animations:"disabled" });
@@ -57,7 +58,7 @@ try {
       const badge = await page.locator(".pe-beta-badge").first().evaluate((el) => ({ text:el.textContent, width:el.getBoundingClientRect().width, scroll:el.scrollWidth }));
       assert.equal(badge.text,"Beta"); assert.ok(badge.width + 1 >= badge.scroll, `Beta label clipped at ${width}`);
       if (width <= 430) {
-        for (const selector of [".pe-conversation-back", ".pe-toolbar-action", ".pe-send", ".pe-reply-choice", ".pe-reply-other", ".pe-draft-card .pe-btn"]) {
+        for (const selector of [".pe-conversation-back", ".pe-toolbar-action", ".pe-send", ".pe-reply-choice", ".pe-reply-other", ".pe-review-card .pe-btn"]) {
           const dimensions = await page.locator(selector).first().boundingBox();
           assert.ok(dimensions && dimensions.height >= 43.5, `${selector} touch target too short at ${width}`);
         }
@@ -68,34 +69,35 @@ try {
       await review.evaluate(async (el) => { await Promise.all(el.getAnimations().map((animation) => animation.finished.catch(() => undefined))); });
       const dialogBox = await review.boundingBox();
       assert.ok(dialogBox && dialogBox.x >= -1 && dialogBox.x + dialogBox.width <= width + 1, `review overflows at ${width}`);
-      await page.getByRole("button",{ name:"Cancel" }).click();
+      await page.locator("dialog[open]").getByRole("button",{ name:"Close" }).click();
     }
     await page.setViewportSize({ width:390,height:844 });
     await page.getByRole("button",{ name:"Review plan update" }).first().click();
     await page.screenshot({ path:path.join(output,"after-review-390.png"), fullPage:true, animations:"disabled" });
+    // The venue suggestion is declined: the saved venue must stay.
+    const venue = page.locator(".pe-review-tick", { hasText:"Venue" });
+    assert.match(await venue.innerText(),/Palestine House[\s\S]*Community Hall/);
+    await venue.getByRole("checkbox").uncheck();
     await page.getByRole("button",{ name:"Save to event plan" }).click();
     await page.getByText("Saved to event plan.").waitFor();
-    await page.getByLabel(/\[Sample\] Film/).check();
-    await page.getByRole("button",{ name:"Review selected resources" }).click();
-    await page.getByText(/saved separately in your event plan/).waitFor();
-    await page.getByRole("button",{ name:"Save to event plan" }).click();
-    await page.getByRole("heading",{ name:"Review selected resources" }).waitFor({ state:"hidden" });
+    await page.getByRole("button",{ name:"Add [Sample] Film to plan" }).click();
+    await page.getByText("Added to your plan’s resources.").waitFor();
     const selected = await page.evaluate(() => JSON.parse(localStorage.getItem("darb-local-browser-fixture")));
     assert.equal(selected.event.acceptedResources[0].title,"[Sample] Film");
     assert.match(selected.event.plan.programme,/Shared dinner/);
     await page.getByRole("button",{ name:"Use brief personal stories" }).click();
     await page.getByRole("button",{ name:"Review plan update" }).first().waitFor();
     await page.getByRole("button",{ name:"Review plan update" }).first().click();
-    await page.getByRole("button",{ name:"Dismiss suggestion" }).click();
-    await page.getByText("Suggestion dismissed.").waitFor();
+    await page.getByRole("button",{ name:"Dismiss all" }).click();
+    await page.locator(".pe-review").waitFor({ state:"detached" });
     await page.getByRole("button",{ name:"Other / Write my own" }).click();
     assert.equal(await page.evaluate(() => document.activeElement?.id),"pe-chat-input");
     await page.getByLabel("Message Darb").fill("I would like table hosts.");
     await page.getByRole("button",{ name:"Send message" }).click();
     await page.getByRole("button",{ name:"Review plan update" }).first().waitFor();
     await page.getByRole("button",{ name:"Review plan update" }).first().click();
-    await page.getByRole("button",{ name:"Dismiss suggestion" }).click();
-    await page.getByText("Suggestion dismissed.").waitFor();
+    await page.getByRole("button",{ name:"Dismiss all" }).click();
+    await page.locator(".pe-review").waitFor({ state:"detached" });
     await page.reload();
     await page.getByText(/For your food and storytelling evening/).first().waitFor();
     assert.equal(await page.getByRole("button",{ name:"Review plan update" }).count(),0);
@@ -110,11 +112,6 @@ try {
     await page.getByRole("button",{ name:"Close" }).filter({ visible:true }).first().click();
     await page.getByRole("button",{ name:"Event Details" }).click();
     await page.getByRole("heading",{ name:"Event Details" }).waitFor();
-    const proposal = page.locator(".pe-proposal").first();
-    assert.match(await proposal.innerText(),/Currently saved:.*Palestine House/s);
-    assert.match(await proposal.innerText(),/Proposed:.*Community Hall/s);
-    await proposal.getByRole("button",{ name:"Keep mine" }).click();
-    await proposal.waitFor({ state:"detached" });
     const kept = await page.evaluate(() => JSON.parse(localStorage.getItem("darb-local-browser-fixture")));
     assert.equal(kept.event.venue,"Palestine House");
     assert.equal(kept.event.proposals.length,0);
@@ -165,7 +162,7 @@ try {
     await page.reload();
     await page.setViewportSize({ width:390,height:500 });
     await page.waitForFunction(() => document.querySelector(".pe-composer")?.getBoundingClientRect().bottom <= innerHeight);
-    await page.getByRole("button",{ name:"Review plan update" }).last().click();
+    await page.locator(".pe-review-card .pe-btn").last().click(); // Arabic conversation, Arabic labels
     const modal = page.locator("dialog[open]");
     await modal.evaluate(async (el) => { await Promise.all(el.getAnimations().map((animation) => animation.finished.catch(() => undefined))); });
     const bounds = await modal.evaluate((el) => ({ rect:el.getBoundingClientRect().toJSON(), scrollable:el.scrollHeight > el.clientHeight, viewport:innerHeight }));
@@ -177,16 +174,17 @@ try {
     // Simulate a newer saved event in another tab; this fixture deliberately
     // fails closed rather than pretending the stale draft was accepted.
     await page.evaluate(() => { const key="darb-local-browser-fixture"; const state=JSON.parse(localStorage.getItem(key)); state.event.version += 1; localStorage.setItem(key,JSON.stringify(state)); });
-    await page.getByRole("button",{ name:"Save to event plan" }).click();
-    await page.getByText("The event changed. Please request an updated suggestion.").waitFor();
+    await page.locator(".pe-review ~ .pe-dialog-actions .pe-btn--primary, dialog[open] .pe-dialog-actions .pe-btn--primary").first().click();
+    await page.getByText(/تغيّرت الخطة بعد إنشاء هذا الاقتراح/).waitFor();
     assert.equal(await page.locator("dialog[open]").count(),1);
-    await page.getByRole("button",{ name:"Cancel" }).click();
+    assert.ok(await page.evaluate(() => JSON.parse(localStorage.getItem("darb-local-browser-fixture")).pendingDrafts.some((d) => d.id === "long-local-draft")), "conflict must preserve the pending draft");
+    await page.locator("dialog[open]").locator("header button, .pe-dialog-close, .pe-icon-button").first().click();
     await page.setViewportSize({ width:390,height:844 });
     await page.getByRole("link",{ name:"Back to My Events" }).click();
     await page.getByRole("heading",{ name:"My Events" }).waitFor();
     await page.getByRole("link",{ name:"Continue Planning" }).click();
-    await page.getByLabel("Message Darb").waitFor();
-    await page.getByRole("button",{ name:"Review plan update" }).last().waitFor();
+    await page.locator("#pe-chat-input").waitFor();
+    await page.locator(".pe-review-card .pe-btn").last().waitFor();
     console.log(`PASS: mocked browser flow at ${widths.join(", ")}px; fixture Word download; no external services.`);
   }
 } finally { await browser.close(); await new Promise((resolve) => server.close(resolve)); }

@@ -17,7 +17,9 @@ import { PeTasksView } from "./pe-tasks-view";
 import { PePlanPrintActions } from "./pe-plan-print-actions";
 import { DeleteDialog, RenameDialog } from "./pe-events-list";
 import { PeEventDetails } from "./pe-event-details";
-import { recommendedAction } from "./pe-glance";
+import { PeNextStep } from "./pe-glance";
+import { PeReviewCard } from "./pe-review";
+import { PeLeaveGuard } from "./pe-save-guard";
 import { WorkspaceProvider, useWorkspace } from "./pe-workspace-context";
 
 export type WorkspaceView = "chat" | "plan" | "tasks";
@@ -179,17 +181,20 @@ function WorkspaceLayout({ initialView, arabic }: { initialView: WorkspaceView; 
             );
           })}
         </ol>
-        <div className="pe-modal-next"><h3>Next recommended step</h3><p dir="auto">{recommendedAction(event, progress)}</p></div>
+        <PeReviewCard />
+        <PeNextStep />
       </PeDialog>}
       {panel === "tasks" && <PeDialog open onClose={closePanel} title="Manage Tasks"><PeTasksView /></PeDialog>}
       {panel === "export" && <PeDialog open onClose={closePanel} title="Export Event Plan">
         <p className="pe-dialog-desc" dir="auto">{event.title}</p>
+        <PeReviewCard tone="warning" />
         <PePlanPrintActions event={event} tasks={tasks} printHref={planHref} />
       </PeDialog>}
       <RenameDialog event={panel === "rename" ? event : null} onClose={closePanel} onSaved={() => {
         void reload();
         showToast("Event renamed.");
       }} />
+      <PeLeaveGuard />
       <DeleteDialog event={panel === "delete" ? event : null} onClose={closePanel} onDeleted={() => router.push("/my-events")} />
     </section>
   );

@@ -14,23 +14,18 @@ import type {
   DecisionHistory,
 } from "@/lib/planning/types";
 import { usePwToast } from "@/components/workspace-v2/pw-toast";
-import type { SaveState } from "./pe-primitives";
+import { SaveQueue, savedValue, type EditPath, type QueueState } from "@/lib/planning/save-queue";
+import { newClientId, type SaveState } from "./pe-primitives";
 
-/* Workspace state (EP1): the event, its conversation and tasks, the save
-   queue and the AI availability, shared by every panel.
+/* Workspace state (EP1): the event, its conversation and tasks, unsaved
+   edits and the AI availability, shared by every panel.
 
-   SAVING. Edits are queued and sent one at a time with the version the
-   client last saw. "Saved" appears only after the database confirms. On a
-   version conflict (another tab, or an assistant reply that just updated the
-   plan) the latest copy is re-read; if nobody else changed the SAME fields,
-   the edit is re-applied on top automatically, otherwise the partner's edit
-   is not forced through and they are told — nothing is silently overwritten. */
+   SAVING. Every edit goes through one SaveQueue (save-queue.ts). It stays
+   there, and is shown to the organiser, until the database confirms it. A
+   copy is kept in this browser tab so that a refresh or a dropped connection
+   does not lose it, and leaving the page saves first or asks. */
 
 export type UiMessage = PlanningMessage & {
-  choices?: readonly string[];
-  planDraft?: PlanningEvent["plan"];
-  planDraftBaseVersion?: number;
-  catalogueMatches?: { id: string; title: string; collection: string; category: string }[];
   ui?: "sending" | "streaming" | "failed";
   error?: string;
   retryable?: boolean;
@@ -54,6 +49,11 @@ type Ctx = {
   setMessages: React.Dispatch<React.SetStateAction<UiMessage[]>>;
   setAi: React.Dispatch<React.SetStateAction<AiAvailability>>;
   applyBundle: (b: EventBundle, opts?: { messages?: boolean }) => void;
+  queue: SaveQueue;
+  edits: QueueState;
+  /* A suggested update that could not be stored, kept until it is reviewed. */
+  addTemporaryDraft: (draft: PlanningEvent["plan"], baseVersion?: number) => void;
+  clearDrafts: (ids: readonly string[]) => void;
   save: (patch: EventPatch) => Promise<boolean>;
   reload: (requireDrafts?: boolean) => Promise<boolean>;
   setSaveState: (s: SaveState) => void;
@@ -67,43 +67,8 @@ export function useWorkspace(): Ctx {
   return ctx;
 }
 
-const PROP_OF: Record<string, keyof PlanningEvent> = {
-  title: "title",
-  category: "category",
-  description: "description",
-  purpose: "purpose",
-  audience: "audience",
-  expected_attendance: "expectedAttendance",
-  budget_amount: "budgetAmount",
-  currency: "currency",
-  event_date: "eventDate",
-  start_time: "startTime",
-  end_time: "endTime",
-  timezone: "timezone",
-  venue: "venue",
-  location: "location",
-  languages: "languages",
-  accessibility: "accessibility",
-  current_stage: "currentStage",
-  decisions: "decisions",
-  open_questions: "openQuestions",
-  proposals: "proposals",
-  summary: "summary",
-  next_step: "nextStep",
-};
-
-function snapshot(event: PlanningEvent, patch: EventPatch): string {
-  const out: Record<string, unknown> = {};
-  for (const key of Object.keys(patch)) {
-    if (key === "plan") {
-      const sections = Object.keys(patch.plan ?? {});
-      out.plan = Object.fromEntries(sections.map((s) => [s, event.plan[s as keyof PlanningEvent["plan"]] ?? null]));
-    } else {
-      out[key] = event[PROP_OF[key]] ?? null;
-    }
-  }
-  return JSON.stringify(out);
-}
+export const TEMPORARY_DRAFT = "temporary-";
+const storeKey = (eventId: string) => `ph-darb-unsaved:${eventId}`;
 
 export function WorkspaceProvider({
   initial,
@@ -122,24 +87,26 @@ export function WorkspaceProvider({
   const [decisionHistory, setDecisionHistory] = React.useState<DecisionHistory[] | null>(initial.decisionHistory ?? null);
   const [hasOlderMessages, setHasOlder] = React.useState(initial.hasOlderMessages);
   const [ai, setAi] = React.useState(initialAi);
-  const [saveState, setSaveState] = React.useState<SaveState>({ status: "idle" });
+  const [taskState, setSaveState] = React.useState<SaveState>({ status: "idle" });
 
   const eventRef = React.useRef(event);
-  const queue = React.useRef<Promise<unknown>>(Promise.resolve());
 
   const setEvent = React.useCallback((e: PlanningEvent) => {
     // Never move backwards: a late response must not replace a newer copy.
     if (e.version < eventRef.current.version && e.id === eventRef.current.id) return;
-    eventRef.current = e;
-    setEventState(e);
+    // A reply carries the event without its resources when they could not be read.
+    const next = e.acceptedResources === undefined && eventRef.current.acceptedResources ? { ...e, acceptedResources: eventRef.current.acceptedResources } : e;
+    eventRef.current = next;
+    setEventState(next);
   }, []);
 
   const applyBundle = React.useCallback(
     (b: EventBundle, opts: { messages?: boolean } = {}) => {
+      if (b.event.version < eventRef.current.version) return;
       eventRef.current = b.event;
       setEventState(b.event);
       setTasks(b.tasks);
-      if (b.pendingDrafts) setPendingDrafts(b.pendingDrafts);
+      if (b.pendingDrafts) setPendingDrafts((prev) => [...prev.filter((d) => d.id.startsWith(TEMPORARY_DRAFT)), ...b.pendingDrafts!]);
       if (b.decisionHistory) setDecisionHistory(b.decisionHistory);
       if (opts.messages) {
         setMessages(b.messages);
@@ -150,92 +117,112 @@ export function WorkspaceProvider({
   );
 
   const reload = React.useCallback(async (requireDrafts = false) => {
-    const res = await reloadEventAction(eventRef.current.id);
-    if (res.ok) { applyBundle(res.data); return !requireDrafts || res.data.pendingDrafts !== undefined; }
+    const res = await reloadEventAction(eventRef.current.id).catch(() => null);
+    if (res?.ok) { applyBundle(res.data); return !requireDrafts || res.data.pendingDrafts !== undefined; }
     return false;
   }, [applyBundle]);
 
-  const save = React.useCallback(
-    (patch: EventPatch): Promise<boolean> => {
-      const base = snapshot(eventRef.current, patch);
-      const run = async (): Promise<boolean> => {
-        setSaveState({ status: "saving" });
-        const attempt = async (version: number) => updateEventAction(eventRef.current.id, version, patch);
-        let res = await attempt(eventRef.current.version);
+  const [, refresh] = React.useReducer((n: number) => n + 1, 0);
+  const applyRef = React.useRef(applyBundle);
+  applyRef.current = applyBundle;
+  const queueRef = React.useRef<SaveQueue | null>(null);
+  if (!queueRef.current) {
+    queueRef.current = new SaveQueue({
+      event: () => eventRef.current,
+      apply: (b) => applyRef.current(b),
+      send: (version, patch) => updateEventAction(eventRef.current.id, version, patch),
+      reload: () => reloadEventAction(eventRef.current.id),
+      makeId: newClientId,
+      changed: () => {
+        const q = queueRef.current!;
+        try {
+          const kept = q.serialise();
+          if (kept) window.sessionStorage.setItem(storeKey(eventRef.current.id), kept);
+          else window.sessionStorage.removeItem(storeKey(eventRef.current.id));
+        } catch { /* Storage can be switched off; saving still works. */ }
+        refresh();
+      },
+    });
+  }
+  const queue = queueRef.current;
+  const edits = queue.state();
 
-        if (!res.ok && res.code === "conflict") {
-          const fresh = await reloadEventAction(eventRef.current.id);
-          if (fresh.ok) {
-            applyBundle(fresh.data);
-            if (snapshot(fresh.data.event, patch) === base) {
-              res = await attempt(fresh.data.event.version);
-            } else {
-              showToast("That detail was changed elsewhere, so we've kept the latest version. Please check it.");
-              setSaveState({ status: "idle" });
-              return false;
-            }
-          }
-        }
+  React.useEffect(() => {
+    let kept: string | null = null;
+    try { kept = window.sessionStorage.getItem(storeKey(eventRef.current.id)); } catch { /* as above */ }
+    if (kept && queue.restore(kept)) showToast("We brought back changes that had not been saved.");
+    const online = () => { if (queue.state().unsaved) void queue.retry(); };
+    window.addEventListener("online", online);
+    return () => {
+      window.removeEventListener("online", online);
+      queue.dispose();
+    };
+  }, [queue, showToast]);
 
-        if (res.ok) {
-          if (res.data.bundle) applyBundle(res.data.bundle);
-          setSaveState({ status: "saved" });
-          return true;
-        }
-        setSaveState({ status: "error", retry: () => void save(patch) });
-        if (res.code === "auth") showToast(res.error);
-        return false;
-      };
-      const next = queue.current.then(run, run);
-      queue.current = next;
-      return next;
-    },
-    [applyBundle, showToast],
-  );
+  const save = React.useCallback(async (patch: EventPatch) => {
+    const ok = await queue.save(patch);
+    const { failed } = queue.state();
+    if (!ok && failed) showToast(failed);
+    return ok;
+  }, [queue, showToast]);
+
+  const addTemporaryDraft = React.useCallback((draft: PlanningEvent["plan"], baseVersion?: number) => {
+    setPendingDrafts((prev) => [{ id: `${TEMPORARY_DRAFT}${newClientId()}`, draft, basePlan: eventRef.current.plan, createdAt: new Date().toISOString(), baseVersion }, ...prev]);
+  }, []);
+  const clearDrafts = React.useCallback((ids: readonly string[]) => {
+    setPendingDrafts((prev) => prev.filter((d) => !ids.includes(d.id)));
+  }, []);
+
+  /* One status for the whole page, tasks included. */
+  const saveState: SaveState = edits.saving ? { status: "saving" }
+    : edits.conflicts.length ? { status: "attention" }
+    : edits.failed ? { status: "error", retry: () => void queue.retry() }
+    : Object.keys(edits.invalid).length ? { status: "attention" }
+    : edits.unsaved ? { status: "unsaved" }
+    : taskState.status !== "idle" ? taskState
+    : { status: edits.savedOnce ? "saved" : "idle" };
 
   const progress = React.useMemo(() => computeProgress(event, tasks), [event, tasks]);
 
-  const value = React.useMemo<Ctx>(
-    () => ({
-      event,
-      tasks,
-      messages,
-      pendingDrafts,
-      decisionHistory,
-      hasOlderMessages,
-      progress,
-      ai,
-      saveState,
-      setEvent,
-      setTasks,
-      setMessages,
-      setAi,
-      applyBundle,
-      save,
-      reload,
-      setSaveState,
-    }),
-    [event, tasks, messages, pendingDrafts, decisionHistory, hasOlderMessages, progress, ai, saveState, setEvent, applyBundle, save, reload],
-  );
+  const value: Ctx = {
+    event,
+    tasks,
+    messages,
+    pendingDrafts,
+    decisionHistory,
+    hasOlderMessages,
+    progress,
+    ai,
+    saveState,
+    queue,
+    edits,
+    addTemporaryDraft,
+    clearDrafts,
+    setEvent,
+    setTasks,
+    setMessages,
+    setAi,
+    applyBundle,
+    save,
+    reload,
+    setSaveState,
+  };
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
 }
 
-/* A local draft for one editable value: follows the saved value until the
-   partner starts editing, then holds their text until it is saved. */
-export function useDraft<T>(saved: T): [T, (v: T) => void, boolean, () => void] {
-  const [draft, setDraft] = React.useState(saved);
-  const [dirty, setDirty] = React.useState(false);
-  React.useEffect(() => {
-    if (!dirty) setDraft(saved);
-  }, [saved, dirty]);
-  return [
-    draft,
-    (v: T) => {
-      setDraft(v);
-      setDirty(true);
-    },
-    dirty,
-    () => setDirty(false),
-  ];
+/* One editable value: what the organiser typed until it is saved, and the
+   saved value otherwise. */
+export function useField(path: EditPath) {
+  const { event, queue, edits } = useWorkspace();
+  const pending = queue.has(path);
+  const value = queue.value(path);
+  return {
+    value: value === null || value === undefined ? "" : String(value),
+    saved: savedValue(path, event),
+    pending,
+    error: edits.invalid[path] ?? null,
+    set: (next: string) => queue.edit(path, next),
+    commit: () => { if (pending) void queue.flush(); },
+  };
 }

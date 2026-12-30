@@ -2,21 +2,20 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { ArrowDown, ArrowUp, BookOpen, Check, Copy, Lightbulb, RotateCcw, Square } from "lucide-react";
-import { acceptCatalogueAction, resolvePendingDraftAction, setAiConsentAction, updateEventAction } from "@/lib/planning/actions";
-import { temporaryDraftIsCurrent } from "@/lib/planning/draft-safety";
-import { replacesLegacyCatalogueNotes } from "@/lib/planning/catalogue-legacy";
+import { ArrowDown, ArrowUp, BookOpen, Check, Copy, Lightbulb, RotateCcw, Square, X } from "lucide-react";
+import { dismissReplyExtrasAction, setAiConsentAction } from "@/lib/planning/actions";
 import { streamAgentReply } from "@/lib/planning/agent-client";
 import { AI_CONSENT_POINTS, DARB_NAME } from "@/lib/planning/copy";
 import { StarMark } from "@/components/shared/ornament";
 import { PeStarterOptions, PeWelcome } from "./pe-welcome";
 import { detectSensitive, SENSITIVE_LABELS } from "@/lib/planning/redact";
-import { analyseBudget, analyseSchedule, scheduleWarning } from "@/lib/planning/calculations";
-import { formatMoney } from "@/lib/planning/format";
-import { PLAN_SECTION_KEYS, PLAN_SECTION_LABELS, stageOf } from "@/lib/planning/stages";
-import type { PendingPlanDraft, PlanningEvent } from "@/lib/planning/types";
+import { contextualIdeas } from "@/lib/planning/open-items";
+import { stageOf } from "@/lib/planning/stages";
 import { usePwToast } from "@/components/workspace-v2/pw-toast";
 import { useWorkspace, type UiMessage } from "./pe-workspace-context";
+import { PeLibraryMatches } from "./pe-library-matches";
+import { eventIsArabic, PeReviewCard, usePendingReview } from "./pe-review";
+import { PeSaveIssues } from "./pe-save-guard";
 import { PeDialog, PeRichText, newClientId, textDir } from "./pe-primitives";
 
 /* The AI conversation (EP1). Rendered only when the server said live AI is
@@ -28,7 +27,8 @@ const MAX_INPUT = 2000;
 
 export function PeChat() {
   const ws = useWorkspace();
-  const { event, messages, pendingDrafts, hasOlderMessages, setMessages, ai, setAi, setEvent, setTasks, reload } = ws;
+  const { event, tasks, messages, hasOlderMessages, setMessages, ai, setAi, setEvent, setTasks, reload, queue, addTemporaryDraft } = ws;
+  const review = usePendingReview();
   const { showToast } = usePwToast();
   const [input, setInput] = React.useState("");
   const [streaming, setStreaming] = React.useState(false);
@@ -39,11 +39,15 @@ export function PeChat() {
   const inputRef = React.useRef<HTMLTextAreaElement>(null);
   const autoStarted = React.useRef(false);
   const pinned = React.useRef(true);
+  const lastTop = React.useRef(0);
+  const lastHeight = React.useRef(0);
   const [away, setAway] = React.useState(false);
 
   const consented = ai.available && ai.consented;
   const archived = event.status === "archived";
   const stage = stageOf(event.currentStage);
+  const arabic = eventIsArabic(event) || textDir([...messages].reverse().find((m) => m.role === "user")?.content ?? "") === "rtl";
+  const ideas = contextualIdeas(event, tasks, arabic);
 
   function followConversation() {
     pinned.current = true;
@@ -55,7 +59,19 @@ export function PeChat() {
   React.useEffect(() => {
     const el = listRef.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [messages, streaming]);
+  }, [messages, streaming, review.count]);
+
+  // The composer grows and the keyboard opens without moving the reader.
+  React.useEffect(() => {
+    const el = listRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(() => { if (pinned.current) el.scrollTop = el.scrollHeight; });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+
+  // Leaving the page ends the reply here; whatever arrived is kept.
+  React.useEffect(() => () => abortRef.current?.abort(), []);
 
   const patchMessage = React.useCallback(
     (clientId: string, fn: (m: UiMessage) => UiMessage) =>
@@ -69,6 +85,8 @@ export function PeChat() {
       setStreaming(true);
       const ac = new AbortController();
       abortRef.current = ac;
+      // Darb reads the saved plan, so edits still waiting are saved first.
+      if (queue.state().unsaved) await queue.flush();
 
       setMessages((prev) => {
         const without = prev.filter((m) => m.clientId !== replyClientId);
@@ -116,14 +134,16 @@ export function PeChat() {
           ui: undefined,
           status: "complete",
           choices: result.choices,
-          planDraft: result.planDraft,
-          planDraftBaseVersion: result.planDraftBaseVersion,
           catalogueMatches: result.catalogueMatches,
+          updateStatus: result.updateStatus,
         }));
         if (result.event) setEvent(result.event);
         if (result.tasks) setTasks(result.tasks);
+        if (result.planDraft) {
+          addTemporaryDraft(result.planDraft, result.planDraftBaseVersion);
+          showToast("This suggested update is available only until you leave this page. Review and save it now.");
+        }
         if (result.draftStored && !(await reload(true))) showToast("The suggested update is saved, but could not be loaded. Refresh this event to review it.");
-        else if (result.planDraft) showToast("This suggested update is available only until you leave this page. Review and save it now.");
         if (!result.memorySaved) {
           showToast("The reply is saved, but the plan couldn't be updated. Check the details in Event Plan.");
         }
@@ -174,7 +194,7 @@ export function PeChat() {
         return stopped ? dropEmptyReply(next) : next;
       });
     },
-    [event.id, patchMessage, reload, setAi, setEvent, setMessages, setTasks, showToast],
+    [addTemporaryDraft, event.id, patchMessage, queue, reload, setAi, setEvent, setMessages, setTasks, showToast],
   );
 
   const send = React.useCallback(
@@ -258,7 +278,6 @@ export function PeChat() {
 
   const sensitive = detectSensitive(input);
   const lastMessage = messages[messages.length - 1];
-  const pendingDraft = [...messages].reverse().find((m) => m.planDraft);
   const trailingUnanswered =
     !archived && !streaming && lastMessage?.role === "user" && !lastMessage.ui;
   const latestChoices =
@@ -270,7 +289,12 @@ export function PeChat() {
     <div className={`pe-chat${empty ? " is-empty" : ""}`}>
       <div className="pe-chat-scroll" ref={listRef} aria-live="off" onScroll={(e) => {
         const el = e.currentTarget;
-        pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+        // Scrolling up, even a little, means reading: stop following.
+        const up = el.scrollTop < lastTop.current - 1 && el.scrollHeight >= lastHeight.current;
+        lastTop.current = el.scrollTop;
+        lastHeight.current = el.scrollHeight;
+        const left = el.scrollHeight - el.scrollTop - el.clientHeight;
+        pinned.current = up ? left < 2 : pinned.current || left < 96;
         setAway(!pinned.current);
       }}>
         <ol className="pe-messages" aria-label="Conversation">
@@ -293,19 +317,27 @@ export function PeChat() {
               {textDir(lastMessage.content) === "rtl" ? "يمكنك الإجابة بطريقتك أو طلب إعادة عرض الخيارات." : "Reply in your own words, or ask Darb to repeat any options."}
             </li>
           )}
-          {!archived && !streaming && pendingDraft?.planDraft && (
+          {!archived && !streaming && lastMessage?.role === "assistant" && (lastMessage.updateStatus === "unreadable" || lastMessage.updateStatus === "partial") && (
             <li className="pe-msg pe-msg--note">
-              <PlanDraftReview key={pendingDraft.clientId} draft={pendingDraft.planDraft} baseVersion={pendingDraft.planDraftBaseVersion} onSaved={() =>
-                patchMessage(pendingDraft.clientId, (m) => ({ ...m, planDraft: undefined }))
-              } />
+              <UpdateNotice partial={lastMessage.updateStatus === "partial"} arabic={arabic} onAskAgain={() => {
+                patchMessage(lastMessage.clientId, (m) => ({ ...m, updateStatus: undefined }));
+                send(arabic ? "أعد إرسال تحديث الخطة الأخير كاملاً لأراجعه." : "Please send that plan update again in full so I can review it.", false);
+              }} onDismiss={() => {
+                patchMessage(lastMessage.clientId, (m) => ({ ...m, updateStatus: undefined }));
+                void dismissReplyExtrasAction(lastMessage.id, "notice").catch(() => {});
+              }} />
             </li>
           )}
-          {!archived && !streaming && pendingDrafts.map((draft) => <li key={draft.id} className="pe-msg pe-msg--note"><PersistentPlanDraft draft={draft} /></li>)}
           {!archived && !streaming && !!lastMessage?.catalogueMatches?.length && (
             <li className="pe-msg pe-msg--note">
-              <CatalogueReview matches={lastMessage.catalogueMatches} onSaved={() => patchMessage(lastMessage.clientId, (m) => ({ ...m, catalogueMatches: undefined }))} />
+              <PeLibraryMatches matches={lastMessage.catalogueMatches} arabic={arabic} onDone={() => {
+                patchMessage(lastMessage.clientId, (m) => ({ ...m, catalogueMatches: undefined }));
+                void dismissReplyExtrasAction(lastMessage.id, "matches").catch(() => {});
+              }} />
             </li>
           )}
+          {!archived && !streaming && review.count > 0 && <li className="pe-msg pe-msg--note"><PeReviewCard arabic={arabic || undefined} /></li>}
+          <li className="pe-msg pe-msg--note" hidden={!ws.edits.conflicts.length}><PeSaveIssues /></li>
           {trailingUnanswered && (
             <li className="pe-msg pe-msg--note">
               <p>This message has not received a reply yet. You can try again.</p>
@@ -326,14 +358,14 @@ export function PeChat() {
         <div className="pe-composer-wrap">
           {empty && <PeWelcome live />}
           {away && !empty && <button type="button" className="pe-scroll-latest" onClick={followConversation}><ArrowDown size={15} aria-hidden="true" /> Latest messages</button>}
-          {!empty && !streaming && !latestChoices?.length && (
+          {!empty && !streaming && !latestChoices?.length && review.count === 0 && ideas.length > 0 && (
             <details className="pe-context-options">
               <summary className="pe-ideas-toggle">
-                <Lightbulb size={15} aria-hidden="true" /> Ideas for {stage.label.toLowerCase()}
+                <Lightbulb size={15} aria-hidden="true" /> {arabic ? "أفكار للخطوة التالية" : "Ideas for what’s next"}
               </summary>
               <div className="pe-context-options-body">
-                {stage.suggestions.map((suggestion) => (
-                  <button key={suggestion} type="button" className="pe-chip pe-chip--small" onClick={(e) => {
+                {ideas.map((suggestion) => (
+                  <button key={suggestion} type="button" dir="auto" className="pe-chip pe-chip--small" onClick={(e) => {
                     setInput(suggestion);
                     e.currentTarget.closest("details")?.removeAttribute("open");
                     inputRef.current?.focus();
@@ -359,16 +391,16 @@ export function PeChat() {
             }}
           >
             <label htmlFor="pe-chat-input" className="pw-sr-only">
-              Message Darb
+              {arabic ? "رسالة إلى درب" : "Message Darb"}
             </label>
             <textarea
               id="pe-chat-input"
               ref={inputRef}
-              dir="auto"
+              dir={input ? "auto" : arabic ? "rtl" : "ltr"}
               rows={1}
               value={input}
               maxLength={MAX_INPUT}
-              placeholder="Message Darb…"
+              placeholder={arabic ? "اكتبوا رسالتكم إلى درب…" : "Message Darb…"}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -388,8 +420,8 @@ export function PeChat() {
             )}
           </form>
           {empty && <PeStarterOptions onChoose={(path) => { setInput(path.starter); inputRef.current?.focus(); }} />}
-          <p className="pe-composer-foot">
-            Private to your account. Check important details in AI replies.
+          <p className="pe-composer-foot" dir={arabic ? "rtl" : undefined}>
+            {arabic ? "خاص بحسابكم. تحققوا من التفاصيل المهمة في ردود الذكاء الاصطناعي." : "Private to your account. Check important details in AI replies."}
             {input.length > MAX_INPUT - 200 && (
               <span className="pe-muted"> · {input.length}/{MAX_INPUT}</span>
             )}
@@ -440,145 +472,19 @@ export function PeChat() {
   );
 }
 
-function PersistentPlanDraft({ draft }: { draft: PendingPlanDraft }) {
-  const { event, applyBundle } = useWorkspace();
-  const { showToast } = usePwToast();
-  const [open, setOpen] = React.useState(false);
-  const [edited, setEdited] = React.useState(draft.draft);
-  const [saving, setSaving] = React.useState(false);
-  const [attendanceProposalId, setAttendanceProposalId] = React.useState("");
-  const [priorDecisionId, setPriorDecisionId] = React.useState("");
-  const descriptionId = React.useId();
-  const attendanceProposals = event.proposals.filter((p) => p.field === "expected_attendance" && Number.isInteger(Number(p.value)) && Number(p.value) > 0);
-  const keys = PLAN_SECTION_KEYS.filter((key) => edited[key] !== undefined);
-  const arabic = textDir(Object.values(edited).join(" ")) === "rtl";
-  const created = new Date(draft.createdAt);
-  const createdLabel = Number.isNaN(created.getTime()) ? "" : new Intl.DateTimeFormat(arabic ? "ar" : "en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(created);
-  const scheduleKey = edited.event_day ? "event_day" : !event.plan.event_day?.trim() && edited.programme ? "programme" : null;
-  const warning = scheduleWarning(analyseSchedule(scheduleKey ? edited[scheduleKey] : undefined, event.startTime, event.endTime), arabic);
-  async function resolve(accept: boolean) {
-    setSaving(true);
-    try {
-      const attendance = accept && attendanceProposalId && priorDecisionId && event.expectedAttendance !== null ? { proposalId: attendanceProposalId, decisionId: priorDecisionId, current: event.expectedAttendance } : undefined;
-      const result = await resolvePendingDraftAction(event.id, draft.id, accept, accept ? edited : null, attendance);
-      if (result.ok) { applyBundle(result.data); setOpen(false); showToast(accept ? "Saved to event plan." : "Suggestion dismissed."); }
-      else showToast(result.error);
-    } finally { setSaving(false); }
-  }
-  return <section className="pe-draft-card">
-    <p id={descriptionId} className="pe-draft-summary" dir="auto">{arabic ? "اقتراح غير محفوظ" : "Unsaved suggestion"}: {keys.map((key) => PLAN_SECTION_LABELS[key]).join(", ")}{createdLabel && <> · {createdLabel}</>}</p>
-    <button type="button" className="pe-btn pe-btn--secondary pe-btn--small" aria-describedby={descriptionId} onClick={() => setOpen(true)}>{arabic ? "مراجعة تحديث الخطة" : "Review plan update"}</button>
-    <PeDialog open={open} onClose={() => { if (!saving) setOpen(false); }} title={arabic ? "مراجعة تحديث الخطة" : "Review plan update"}>
-      <p>{arabic ? "راجع الاقتراح وعدّله قبل الحفظ." : "Review and edit this suggestion before saving."}</p>
-      {attendanceProposals.length > 0 && <section><h3>{arabic ? "تغيير الحضور" : "Attendance change"}</h3><p>{arabic ? "الحضور المؤكد حالياً:" : "Current confirmed attendance:"} {event.expectedAttendance ?? (arabic ? "غير مؤكد" : "not confirmed")}. {arabic ? "اختر القيمة المقترحة والقرار السابق للموافقة على التغييرين." : "Choose a proposed value and the previous confirmed decision to approve both changes."}</p>
-        <label>{arabic ? "الحضور المقترح" : "Proposed attendance"} <select className="pe-input" value={attendanceProposalId} onChange={(e) => setAttendanceProposalId(e.target.value)}><option value="">{arabic ? "اختر التغيير" : "Select a change"}</option>{attendanceProposals.map((p) => <option key={p.id} value={p.id}>{String(p.value)} {arabic ? "ضيفاً" : "guests"}</option>)}</select></label>
-        {attendanceProposalId && <label>{arabic ? "قرار الحضور المؤكد السابق" : "Previous confirmed attendance decision"} <select className="pe-input" value={priorDecisionId} onChange={(e) => setPriorDecisionId(e.target.value)}><option value="">{arabic ? "اختر القرار السابق" : "Select the decision to supersede"}</option>{event.decisions.filter((decision) => decision.status === "confirmed").map((decision) => <option key={decision.id} value={decision.id}>{decision.text}</option>)}</select></label>}
-      </section>}
-      {keys.map((key) => <section key={key}>
-        <label htmlFor={`draft-${draft.id}-${key}`}>{PLAN_SECTION_LABELS[key]}</label>
-        <textarea id={`draft-${draft.id}-${key}`} className="pe-input" dir="auto" rows={5} maxLength={6000} value={edited[key] ?? ""} onChange={(e) => setEdited((previous) => ({ ...previous, [key]: e.target.value }))} />
-        {key === scheduleKey && warning && <p role="status">{warning}</p>}
-      </section>)}
-      <div className="pe-dialog-actions">
-        <button type="button" className="pe-btn pe-btn--secondary" disabled={saving} onClick={() => void resolve(false)}>{arabic ? "تجاهل الاقتراح" : "Dismiss suggestion"}</button>
-        <button type="button" className="pe-btn pe-btn--secondary" disabled={saving} onClick={() => setOpen(false)}>{arabic ? "إلغاء" : "Cancel"}</button>
-        <button type="button" className="pe-btn pe-btn--primary" disabled={saving || !keys.length || Boolean(attendanceProposals.length && (!attendanceProposalId || !priorDecisionId || event.expectedAttendance === null))} onClick={() => void resolve(true)}>{arabic ? "حفظ في الخطة" : "Save to event plan"}</button>
-      </div>
-    </PeDialog>
-  </section>;
-}
-
-function CatalogueReview({ matches, onSaved }: { matches: NonNullable<UiMessage["catalogueMatches"]>; onSaved: () => void }) {
-  const { event, applyBundle } = useWorkspace();
-  const { showToast } = usePwToast();
-  const [selected, setSelected] = React.useState<string[]>([]);
-  const [review, setReview] = React.useState(false);
-  const [reviewVersion, setReviewVersion] = React.useState<number | null>(null);
-  const [saving, setSaving] = React.useState(false);
-  return <section>
-    <h3>Verified Palestine House Program Library matches</h3>
-    <p>Catalogue matches are separate from general suggestions. Availability and rights must be confirmed.</p>
-    {matches.map((item) => <label key={item.id} className="block"><input type="checkbox" checked={selected.includes(item.id)} onChange={(e) => setSelected((previous) => e.target.checked ? [...previous, item.id] : previous.filter((id) => id !== item.id))} /> {item.title} — {item.category || item.collection}</label>)}
-    <button type="button" className="pe-btn pe-btn--secondary pe-btn--small" disabled={!selected.length} onClick={() => { setReviewVersion(event.version); setReview(true); }}>Review selected resources</button>
-    <PeDialog open={review} onClose={() => { if (!saving) setReview(false); }} title="Review selected resources">
-      <p>The selected resources will be saved separately in your event plan. Availability, expertise and rights still need confirmation.</p>
-      <ul>{matches.filter((item) => selected.includes(item.id)).map((item) => <li key={item.id}>{item.title}</li>)}</ul>
-      <button type="button" className="pe-btn pe-btn--primary" disabled={saving} onClick={async () => {
-        setSaving(true);
-        try {
-          const result = await acceptCatalogueAction(event.id, reviewVersion ?? 0, selected);
-          if (result.ok) { applyBundle(result.data); setReview(false); onSaved(); }
-          else showToast(result.error);
-        } finally { setSaving(false); }
-      }}>Save to event plan</button>
-    </PeDialog>
-  </section>;
-}
-
-function PlanDraftReview({ draft, baseVersion, onSaved }: { draft: PlanningEvent["plan"]; baseVersion?: number; onSaved: () => void }) {
-  const { event, applyBundle } = useWorkspace();
-  const { showToast } = usePwToast();
-  const [base, setBase] = React.useState<PlanningEvent["plan"] | null>(null);
-  const [saving, setSaving] = React.useState(false);
-  const keys = PLAN_SECTION_KEYS.filter((key) => draft[key] !== undefined && draft[key] !== event.plan[key]);
-  if (!keys.length && !saving) return null;
-  const arabic = textDir(Object.values(draft).join(" ")) === "rtl";
-  const review = arabic ? "مراجعة تحديث الخطة" : "Review plan update";
-  const scheduleKey = draft.event_day ? "event_day" : !event.plan.event_day?.trim() && draft.programme ? "programme" : null;
-  const warning = scheduleWarning(analyseSchedule(scheduleKey ? draft[scheduleKey] : undefined, event.startTime, event.endTime), arabic);
-  const budget = analyseBudget(draft.budget_breakdown, event.currency, event.budgetAmount);
+/* A reply that brought an update Darb could not read in full (F1). The reply
+   itself is untouched; the organiser is told, and can ask for it again. */
+function UpdateNotice({ partial, arabic, onAskAgain, onDismiss }: { partial: boolean; arabic: boolean; onAskAgain: () => void; onDismiss: () => void }) {
   return (
-    <>
-      <button type="button" className="pe-btn pe-btn--secondary pe-btn--small" onClick={() => setBase(event.plan)}>
-        {review}
-      </button>
-      <PeDialog open={base !== null} onClose={() => { if (!saving) setBase(null); }} title={review}>
-        {keys.map((key) => (
-          <section key={key}>
-            <h3>{PLAN_SECTION_LABELS[key]}</h3>
-            {base?.[key] && <p>{arabic ? "سيحل هذا النص محل القسم الحالي." : "This will replace the current section."}</p>}
-            <p dir="auto" className="whitespace-pre-wrap">{draft[key]}</p>
-            {key === scheduleKey && warning && <p role="status">{warning}</p>}
-            {key === "budget_breakdown" && budget && <p role="status">{arabic ? "إجمالي التكاليف المدرجة" : "Total listed costs"}: {formatMoney(budget.total, event.currency)}{budget.estimated ? (arabic ? " (يشمل تقديرات)" : " (includes estimates)") : ""}. {budget.remaining !== null && <>{arabic ? "الرصيد المتبقي" : "Remaining balance"}: {formatMoney(budget.remaining, event.currency)}. </>}{arabic ? "التكاليف المجهولة غير مدرجة." : "Unknown costs are not included."}</p>}
-          </section>
-        ))}
-        <div className="pe-dialog-actions">
-          <button type="button" className="pe-btn pe-btn--secondary" disabled={saving} onClick={() => setBase(null)}>
-            {arabic ? "إلغاء" : "Cancel"}
-          </button>
-          <button type="button" className="pe-btn pe-btn--primary" disabled={saving || !keys.length} onClick={async () => {
-            if (keys.includes("programme") && replacesLegacyCatalogueNotes(event.plan.programme, draft.programme)) {
-              showToast("Older library notes are embedded in the programme. Review and reconcile them manually before replacing it.");
-              return;
-            }
-            if (!temporaryDraftIsCurrent(baseVersion, event.version)) {
-              setBase(null);
-              showToast("The event changed since this suggestion was made. Please request an updated suggestion.");
-              return;
-            }
-            if (keys.some((key) => base?.[key] !== event.plan[key])) {
-              setBase(null);
-              showToast(arabic ? "تغيّرت الخطة. راجع التحديث من جديد." : "The plan changed. Review the update again.");
-              return;
-            }
-            const plan = Object.fromEntries(keys.map((key) => [key, draft[key]]));
-            setSaving(true);
-            try {
-              const result = await updateEventAction(event.id, baseVersion!, { plan });
-              if (result.ok) {
-                if (result.data.bundle) applyBundle(result.data.bundle);
-                onSaved();
-                showToast("Saved to event plan.");
-              } else {
-                showToast(result.code === "conflict" ? "The event changed since this suggestion was made. Please request an updated suggestion." : result.error);
-              }
-            } finally {
-              setSaving(false);
-            }
-          }}>{arabic ? "حفظ في الخطة" : "Save to event plan"}</button>
-        </div>
-      </PeDialog>
-    </>
+    <section className="pe-notice" dir={arabic ? "rtl" : undefined}>
+      <p>{partial
+        ? arabic ? "وصل جزء من تحديث الخطة في هذا الرد. راجعوا ما وصل، أو اطلبوا التحديث كاملاً." : "Part of the plan update in this reply didn’t arrive. Review what did, or ask for it again in full."
+        : arabic ? "لم يصل تحديث الخطة مع هذا الرد، ولم يتغير شيء في خطتكم." : "The plan update for this reply didn’t arrive, so nothing in your plan has changed."}</p>
+      <div className="pe-notice-actions">
+        <button type="button" className="pe-btn pe-btn--secondary pe-btn--small" onClick={onAskAgain}><RotateCcw size={14} aria-hidden="true" /> {arabic ? "طلب التحديث مجدداً" : "Ask for the update again"}</button>
+        <button type="button" className="pe-link-button" onClick={onDismiss}><X size={14} aria-hidden="true" /> {arabic ? "تجاهل" : "Dismiss"}</button>
+      </div>
+    </section>
   );
 }
 
@@ -612,7 +518,7 @@ function MessageItem({ m, onRetry, disabled, choices, onChoose, onWriteOwn }: {
     <li className={`pe-msg pe-msg--${m.role}${m.ui ? ` is-${m.ui}` : ""}`}>
       <span className="pw-sr-only">{who}</span>
       {m.role !== "user" && <StarMark className="pe-message-mark" />}
-      <div className="pe-msg-bubble" dir={dir}>
+      <div className="pe-msg-bubble" dir={dir} aria-busy={m.ui === "streaming" || undefined}>
         {m.ui === "streaming" && m.content === "" ? (
           <span className="pe-typing" aria-label="The assistant is writing">
             <span />

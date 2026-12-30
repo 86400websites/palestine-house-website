@@ -3,6 +3,9 @@
    "Not decided yet" rather than being filled in. Pure. */
 
 import { formatEventDate, formatMoney, formatTimeRange } from "./format";
+import { budgetPerAttendee } from "./calculations";
+import { openItems } from "./open-items";
+import { sectionText } from "./plan-tables";
 import { PLAN_SECTION_LABELS, stageOf, type PlanSectionKey } from "./stages";
 import { STATUS_LABELS, type PlanningEvent, type PlanningTask } from "./types";
 
@@ -26,7 +29,7 @@ export function buildPlanBlocks(
   const heading = (text: string, compact = false) => blocks.push({ kind: "heading", text, compact });
   const section = (key: PlanSectionKey, compact = false) => {
     heading(PLAN_SECTION_LABELS[key], compact);
-    text(val(event.plan[key]));
+    text(val(sectionText(key, event.plan[key], event)));
   };
 
   text(`Palestine House — event plan · ${STATUS_LABELS[event.status]}`);
@@ -56,6 +59,8 @@ export function buildPlanBlocks(
 
   heading("Budget");
   text(`Total budget: ${val(formatMoney(event.budgetAmount, event.currency))}`);
+  const each = budgetPerAttendee(event.budgetAmount, event.expectedAttendance);
+  if (each !== null && event.currency) text(`Budget per attendee: ${formatMoney(Math.round(each * 100) / 100, event.currency)}`);
   section("budget_breakdown", true);
 
   for (const key of ["logistics", "team", "programme", "promotion", "event_day"] as const) {
@@ -96,9 +101,10 @@ export function buildPlanBlocks(
     for (const d of ideas) text(`- ${d.text}`);
   }
 
-  if (event.openQuestions.length > 0) {
-    heading("Open questions");
-    for (const q of event.openQuestions) text(`- ${q.text}`);
+  const unsettled = openItems(event, tasks);
+  if (unsettled.length > 0) {
+    heading("Open decisions and next actions");
+    for (const item of unsettled) text(`- ${item.text}`);
   }
 
   section("evaluation");

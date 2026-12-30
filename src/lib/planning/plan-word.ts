@@ -1,6 +1,7 @@
 import { crc32 } from "node:zlib";
 import { isRtlText } from "./format";
 import { buildWordContent, planWordLanguage, type WordLanguage } from "./plan-word-content";
+import type { ReviewItems } from "./review";
 import type { PlanningEvent, PlanningTask } from "./types";
 
 const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
@@ -40,6 +41,7 @@ const STYLES = XML + '<w:styles xmlns:w="' + WORD_NS + '">'
   + style("Column", "Table heading", 20, "FFFFFF", 0, 0, true)
   + style("Cell", "Table text", 21, INK, 0, 0)
   + style("Total", "Table total", 21, OLIVE, 0, 0, true)
+  + style("Notice", "Notice", 22, BRONZE, 0, 60, true)
   + style("Furniture", "Page furniture", 18, OLIVE, 0, 0, true)
   + "</w:styles>";
 
@@ -63,6 +65,8 @@ function escapeText(text: string): string {
 }
 
 function runs(text: string, rtl: boolean): string {
+  const at = text.indexOf("\t");
+  if (at !== -1) return runs(text.slice(0, at), rtl) + "<w:r><w:tab/></w:r>" + runs(text.slice(at + 1), rtl);
   const pieces = rtl ? text.split(/([\p{Script=Latin}\d£€$]+(?:[ .,:+&/–-][\p{Script=Latin}\d£€$]+)*)/gu) : [text];
   return pieces.filter(Boolean).map((piece) => {
     const ar = isRtlText(piece);
@@ -71,12 +75,21 @@ function runs(text: string, rtl: boolean): string {
   }).join("");
 }
 
-function paragraph(text: string, kind: string, rtl: boolean, extra: { keep?: boolean; border?: "top" | "bottom"; page?: boolean; right?: boolean } = {}): string {
+/* Each paragraph takes the direction of its own words (F10): an English item
+   in an Arabic plan reads left to right, and the reverse, while cells and
+   lists keep to the side the document reads from. */
+function paragraph(text: string, kind: string, document: boolean, extra: { keep?: boolean; border?: "top" | "bottom"; page?: boolean; right?: boolean; hanging?: boolean; strong?: boolean; furniture?: boolean } = {}): string {
+  const words = /\p{L}/u.test(text);
+  const rtl = extra.furniture || !words ? document : isRtlText(text);
+  // Word mirrors physical justification when paragraph bidi is on, so "left"
+  // is the reading start and "right" the reading end of either direction.
+  const toRight = document ? !extra.right : Boolean(extra.right);
+  const side = rtl ? (toRight ? "left" : "right") : toRight ? "right" : "left";
   const border = extra.border ? '<w:pBdr><w:' + extra.border + ' w:val="single" w:sz="9" w:space="5" w:color="' + BRONZE + '"/></w:pBdr>' : "";
   return '<w:p><w:pPr><w:pStyle w:val="' + kind + '"/>' + (extra.keep ? "<w:keepNext/>" : "") + border
-    // Word mirrors physical justification when paragraph bidi is on.
-    + (rtl ? '<w:bidi/><w:jc w:val="left"/>' : extra.right ? '<w:jc w:val="right"/>' : "") + "</w:pPr>"
-    + runs(text, rtl) + (extra.page ? '<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>' : "") + "</w:p>";
+    + (rtl ? "<w:bidi/>" : "") + (extra.hanging ? '<w:ind w:start="340" w:hanging="340"/>' : "")
+    + (rtl || side !== "left" ? '<w:jc w:val="' + side + '"/>' : "") + "</w:pPr>"
+    + (extra.strong ? runs(text, rtl).replaceAll("<w:rPr>", "<w:rPr><w:b/><w:bCs/>") : runs(text, rtl)) + (extra.page ? '<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>' : "") + "</w:p>";
 }
 
 function cell(content: string, width: number, fill: string): string {
@@ -104,19 +117,19 @@ function columnWidths(fractions: number[]): number[] {
 
 function furniture(tag: "hdr" | "ftr", text: string, rtl: boolean): string {
   return XML + '<w:' + tag + ' xmlns:w="' + WORD_NS + '">' + paragraph(text, "Furniture", rtl, {
-    border: tag === "hdr" ? "bottom" : "top", page: tag === "ftr",
+    border: tag === "hdr" ? "bottom" : "top", page: tag === "ftr", furniture: true,
   }) + '</w:' + tag + '>';
 }
 
 /* ZIP storage is shared with the original local Word builder. */
-function packageWord(parts: Record<string, string>): Buffer {
+function packageWord(parts: Record<string, string | Buffer>): Buffer {
   const entries: Buffer[] = [];
   const directory: Buffer[] = [];
   let offset = 0;
 
   for (const [name, xml] of Object.entries(parts)) {
     const filename = Buffer.from(name);
-    const data = Buffer.from(xml);
+    const data = typeof xml === "string" ? Buffer.from(xml) : xml;
     const checksum = crc32(data);
 
     const local = Buffer.alloc(30);
@@ -148,53 +161,85 @@ function packageWord(parts: Record<string, string>): Buffer {
   return Buffer.concat([...entries, ...directory, end]);
 }
 
+/* The size written in a PNG's own header, in pixels. */
+function pngSize(data: Buffer): { width: number; height: number } | null {
+  if (data.length < 24 || data.readUInt32BE(0) !== 0x89504e47 || data.toString("latin1", 12, 16) !== "IHDR") return null;
+  const [width, height] = [data.readUInt32BE(16), data.readUInt32BE(20)];
+  return width > 0 && height > 0 && width < 20000 && height < 20000 ? { width, height } : null;
+}
+
+function logoParagraph(size: { width: number; height: number }, name: string, rtl: boolean): string {
+  const cy = 648000; // 1.8 cm tall
+  const cx = Math.min(Math.round(cy * size.width / size.height), 3240000);
+  const box = '<a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/>';
+  return '<w:p><w:pPr><w:pStyle w:val="Kicker"/>' + (rtl ? '<w:bidi/><w:jc w:val="left"/>' : "") + '</w:pPr><w:r><w:drawing>'
+    + '<wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0">'
+    + '<wp:extent cx="' + cx + '" cy="' + cy + '"/><wp:docPr id="1" name="Logo" descr="' + escapeText(name) + '"/>'
+    + '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+    + '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="1" name="logo.png"/><pic:cNvPicPr/></pic:nvPicPr>'
+    + '<pic:blipFill><a:blip r:embed="rId4"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+    + '<pic:spPr><a:xfrm>' + box + '</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>'
+    + "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>";
+}
+
 export function buildPlanWord(
   event: PlanningEvent,
   tasks: readonly PlanningTask[],
   generatedAt: Date = new Date(),
   language: WordLanguage = planWordLanguage(event),
+  options: { pending?: ReviewItems; logo?: Buffer | null } = {},
 ): Buffer {
   const rtl = language === "ar";
-  const { t, summary, sections, date, status, provisional } = buildWordContent(event, tasks, generatedAt, language);
+  const { t, summary, sections, date, status, provisional, notice } = buildWordContent(event, tasks, generatedAt, language, options.pending);
+  const size = options.logo ? pngSize(options.logo) : null;
   const body = [
+    ...(size ? [logoParagraph(size, t.brand, rtl)] : []),
     paragraph(t.document, "Kicker", rtl),
     paragraph(event.title, "Title", rtl),
-    paragraph([status, provisional, t.issued + " " + date].filter(Boolean).join("  /  "), "Meta", rtl),
+    paragraph([status, provisional, t.issued + " " + date].filter(Boolean).join("  /  "), "Meta", rtl, { furniture: true }),
   ];
+  if (notice) {
+    body.push(table([{ cells: [cell(paragraph(notice.title, "Notice", rtl, { keep: true })
+      + notice.lines.map((l) => paragraph("•\t" + l, "Cell", rtl, { hanging: true })).join(""), WIDTH, "FBF3E8")] }], [WIDTH], rtl, true));
+  }
   // Keep one or two short rows of highlights together with the opening of the plan.
   for (let i = 0; i < summary.length; i += 3) {
     const group = summary.slice(i, i + 3);
     const widths = columnWidths(group.map(() => 100 / group.length));
     const cells = group.map(([label, value], index) => cell(
-      paragraph(label, "CardLabel", rtl) + paragraph(value, "CardValue", rtl),
+      paragraph(label, "CardLabel", rtl, { keep: true }) + paragraph(value, "CardValue", rtl, { keep: i + 3 < summary.length }),
       widths[index], PALE));
-    body.push(table([{ cells }], widths, rtl, true));
+    body.push(spacer(i === 0 ? 40 : 90), table([{ cells }], widths, rtl, true));
   }
   for (const section of sections) {
     body.push(paragraph(section.label, "Heading1", rtl));
     if (section.table) {
-      const { headings, rows, widths: proportions, totals, numericColumn } = section.table;
+      const { headings, rows, widths: proportions, totals = [], numeric } = section.table;
       const widths = columnWidths(proportions);
-      const header = { header: true, cells: headings.map((title, i) => cell(
-        paragraph(title, "Column", rtl, { keep: true, right: i === numericColumn }), widths[i], OLIVE)) };
+      // A table that fits on one page moves to the next page whole.
+      const whole = rows.length + totals.length <= 18;
+      const last = rows.length + totals.length - 1;
+      const header = headings.some(Boolean) ? [{ header: true, cells: headings.map((title, i) => cell(
+        paragraph(title, "Column", rtl, { keep: true, right: numeric.includes(i) }), widths[i], OLIVE)) }] : [];
       const data = rows.map((row, index) => ({ cells: row.map((value, i) => cell(
-        paragraph(value, "Cell", rtl, { right: i === numericColumn }), widths[i], index % 2 === 0 ? "FFFFFF" : "F5F7F4")) }));
-      if (totals) data.push({ cells: totals.map((value, i) => cell(
-        paragraph(value, "Total", rtl, { right: i === numericColumn }), widths[i], PALE)) });
-      body.push(table([header, ...data], widths, rtl));
+        paragraph(value, "Cell", rtl, { right: numeric.includes(i), keep: whole ? index < last : index === rows.length - 1 && totals.length > 0 }), widths[i], index % 2 === 0 ? "FFFFFF" : "F5F7F4")) }));
+      const sums = totals.map((row, index) => ({ cells: row.map((value, i) => cell(
+        paragraph(value, "Total", rtl, { right: numeric.includes(i), keep: rows.length + index < last }), widths[i], PALE)) }));
+      // The label of a total may need the empty cells before it.
+      body.push(table([...header, ...data, ...sums.map((r, i) => mergeLabel(r, totals[i], widths, rtl))], widths, rtl), spacer(60));
     }
-    for (const item of section.lines ?? []) {
-      for (const line of item.split(/\r?\n/).filter((line) => line.trim())) {
-        body.push(paragraph((section.checklist ? "☐  " : "") + line.trim(), "Normal", rtl));
-      }
+    for (const line of section.lines) {
+      const mark = line.mark === "todo" ? "☐\t" : line.mark === "done" ? "☑\t" : line.mark === "bullet" ? "•\t" : "";
+      body.push(paragraph(mark + line.text, "Normal", rtl, { hanging: Boolean(mark), strong: line.strong }));
     }
   }
 
   return packageWord({
-    "[Content_Types].xml": CONTENT_TYPES,
+    "[Content_Types].xml": size ? CONTENT_TYPES.replace("<Override", '<Default Extension="png" ContentType="image/png"/><Override') : CONTENT_TYPES,
     "_rels/.rels": relationships([["rId1", "officeDocument", "word/document.xml"]]),
     "word/_rels/document.xml.rels": relationships([
       ["rId1", "styles", "styles.xml"], ["rId2", "header", "header1.xml"], ["rId3", "footer", "footer1.xml"],
+      ...(size ? [["rId4", "image", "media/logo.png"]] : []),
     ]),
     "word/document.xml": XML + '<w:document xmlns:w="' + WORD_NS + '" xmlns:r="' + OFFICE_REL + '"><w:body>'
       + body.join("") + '<w:sectPr><w:headerReference w:type="default" r:id="rId2"/><w:footerReference w:type="default" r:id="rId3"/>'
@@ -203,5 +248,19 @@ export function buildPlanWord(
     "word/styles.xml": STYLES,
     "word/header1.xml": furniture("hdr", t.brand, rtl),
     "word/footer1.xml": furniture("ftr", t.document + "    /    " + t.page + " ", rtl),
+    ...(size && options.logo ? { "word/media/logo.png": options.logo } : {}),
   });
+}
+
+/* Two tables with nothing between them become one table in Word. */
+function spacer(height: number): string {
+  return '<w:p><w:pPr><w:keepNext/><w:spacing w:before="0" w:after="0" w:line="' + height + '" w:lineRule="exact"/></w:pPr></w:p>';
+}
+
+function mergeLabel(row: { cells: string[] }, values: string[], widths: number[], rtl: boolean): { cells: string[] } {
+  const at = values.findIndex(Boolean);
+  if (at <= 0) return row;
+  const width = widths.slice(0, at + 1).reduce((a, b) => a + b, 0);
+  const label = cell(paragraph(values[at], "Total", rtl, { keep: false }), width, PALE).replace("<w:shd", '<w:gridSpan w:val="' + (at + 1) + '"/><w:shd');
+  return { cells: [label, ...row.cells.slice(at + 1)] };
 }

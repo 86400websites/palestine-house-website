@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { replacesLegacyCatalogueNotes } from "../../src/lib/planning/catalogue-legacy";
-import { catalogueContext, rankCatalogue, selectCatalogueIds, wantsCatalogue } from "../../src/lib/planning/catalogue";
+import { catalogueContext, isSampleResource, matchesForReply, rankCatalogue, selectCatalogueIds, wantsCatalogue } from "../../src/lib/planning/catalogue";
 
 test("legacy resource notes cannot be silently replaced by a programme suggestion", () => {
   const legacy = "Welcome | 30\nPalestine House Program Library: Sample film (films).";
@@ -43,4 +43,18 @@ test("save resolves only current server records and rejects fabricated or withdr
   assert.equal(selectCatalogueIds([approved.id], []), null);
   assert.equal(selectCatalogueIds([approved.id, approved.id], [approved]), null);
   assert.equal(selectCatalogueIds([approved.id], [approved])?.[0].title, "Olive film");
+});
+
+test("cards appear when asked for or named, not because the programme was mentioned", () => {
+  const items = rankCatalogue("Any artists or films in the Program Library?", [
+    { id: "10000000-0000-4000-8000-000000000001", collection: "films", title: "River Songs (Sample)", category: "Documentary", languages: "Arabic", city: "", duration_minutes: 50, keywords: "music" },
+    { id: "10000000-0000-4000-8000-000000000002", collection: "artists", title: "Oud Evenings", category: "Musician", languages: "Arabic", city: "London", duration_minutes: null, keywords: "oud" }]);
+  assert.equal(items.length, 2);
+  assert.deepEqual(matchesForReply("River Songs could open the evening.", items).map((i) => i.collection), ["films"]);
+  assert.equal(matchesForReply("Nothing here fits a dinner.", items, [], "Are there any relevant films or artists in the Program Library?").length, 2);
+  assert.equal(matchesForReply("I adapted the seating.", items, [], "Adapt our programme for 100 guests and preserve the cultural experience").length, 0);
+  assert.equal(matchesForReply("Here is the plan.", items, [], "Preserve the Program Library resources I accepted. Can you finish the plan?").length, 0);
+  assert.equal(matchesForReply("River Songs is in your plan.", items, [{ id: items.find((i) => i.collection === "films")!.id }], "").length, 0);
+  assert.equal(isSampleResource(items.find((i) => i.collection === "films")!), true);
+  assert.deepEqual(rankCatalogue("كم عدد الضيوف المناسب؟", items), []);
 });

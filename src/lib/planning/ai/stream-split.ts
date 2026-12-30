@@ -3,55 +3,59 @@
 
    The assistant writes its reply, then a line holding UPDATE_MARKER, then a
    JSON object. Text streams to the partner as it arrives, EXCEPT anything
-   that could be the start of the marker: the last (marker length − 1)
-   characters are held back until the next chunk proves they are not. Once the
-   marker is seen, everything after it is collected, never shown.
+   that could be the start of internal data: that part is held back until the
+   next chunk proves it is ordinary prose. Models restyle the marker, so what
+   counts as internal is decided by the tolerant rules in internal-data.ts,
+   not by one exact string. Once internal data starts, the rest is collected
+   and examined at the end; prose after the block is returned as the tail.
 
    One request per turn: the reply and the structured update come from the
    same model call, so there is no second "extract the facts" request. */
+
+import { heldLength, internalStart, splitInternalData } from "./internal-data";
 
 export const UPDATE_MARKER = "<<<PH_PLAN_UPDATE>>>";
 
 export class StreamSplitter {
   private pending = "";
-  private json = "";
+  private internal = "";
   private visible = "";
-  private inJson = false;
+  private inInternal = false;
 
   /* Feed a chunk; returns the text that is now safe to show. */
   push(chunk: string): string {
-    if (this.inJson) {
-      this.json += chunk;
+    if (this.inInternal) {
+      this.internal += chunk;
       return "";
     }
     const combined = this.pending + chunk;
-    const idx = combined.indexOf(UPDATE_MARKER);
-    if (idx !== -1) {
-      this.inJson = true;
-      this.json += combined.slice(idx + UPDATE_MARKER.length);
+    const at = internalStart(combined);
+    if (at !== -1) {
+      this.inInternal = true;
+      this.internal = combined.slice(at);
       this.pending = "";
-      return this.emit(combined.slice(0, idx));
+      return this.emit(combined.slice(0, at));
     }
-    // Hold back the longest suffix that is a prefix of the marker.
-    let keep = 0;
-    for (let n = Math.min(UPDATE_MARKER.length - 1, combined.length); n > 0; n -= 1) {
-      if (UPDATE_MARKER.startsWith(combined.slice(combined.length - n))) {
-        keep = n;
-        break;
-      }
-    }
+    const keep = heldLength(combined);
     this.pending = combined.slice(combined.length - keep);
     return this.emit(combined.slice(0, combined.length - keep));
   }
 
-  /* End of stream: flush held-back text (it was not the marker after all). */
-  finish(): { tail: string; visibleText: string; updateJson: string | null } {
-    const tail = this.inJson ? "" : this.emit(this.pending);
+  /* End of stream: settle held-back text and read the collected data. */
+  finish(): { tail: string; visibleText: string; updateJson: string | null; inlineChoices: string[] } {
+    const held = this.inInternal ? this.internal : this.pending;
+    const split = splitInternalData(held);
     this.pending = "";
+    this.internal = "";
+    let tail = "";
+    // Held text that proved ordinary keeps its own spacing.
+    if (split.updateText === null && !split.inlineChoices.length) tail = this.emit(held.trimEnd());
+    else if (split.visible) tail = this.emit(this.visible.trim() ? `\n\n${split.visible}` : split.visible);
     return {
       tail,
-      visibleText: this.visible.trim(),
-      updateJson: this.inJson ? this.json : null,
+      visibleText: splitInternalData(this.visible).visible,
+      updateJson: split.updateText,
+      inlineChoices: split.inlineChoices,
     };
   }
 

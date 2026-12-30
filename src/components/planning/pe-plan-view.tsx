@@ -5,8 +5,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Check, Copy, Download, Plus, Printer, Trash2, X } from "lucide-react";
 import { COMMON_CURRENCIES } from "@/lib/planning/guided";
-import { removeCatalogueAction, transitionDecisionAction } from "@/lib/planning/actions";
-import { analyseBudget, analyseSchedule, budgetPerAttendee, scheduleWarning } from "@/lib/planning/calculations";
+import { applyReviewAction, removeCatalogueAction, transitionDecisionAction } from "@/lib/planning/actions";
+import { reconciledFieldPatch } from "@/lib/planning/review";
+import { attendanceMentions } from "@/lib/planning/reconcile";
+import { budgetPerAttendee } from "@/lib/planning/calculations";
 import { formatMoney } from "@/lib/planning/format";
 import { buildPlanText, planFileName } from "@/lib/planning/plan-text";
 import {
@@ -16,20 +18,22 @@ import {
   STAGES,
   type FactKey,
   type PlanSectionKey,
-  type StageKey,
 } from "@/lib/planning/stages";
 import type { EventBundle, EventPatch, PlanningEvent } from "@/lib/planning/types";
 import { usePwToast } from "@/components/workspace-v2/pw-toast";
-import { useDraft, useWorkspace, WorkspaceProvider } from "./pe-workspace-context";
-import { ProposalList } from "./pe-glance";
+import { useField, useWorkspace, WorkspaceProvider } from "./pe-workspace-context";
+import { eventIsArabic, PeReviewCard, SECTION_LABELS_AR } from "./pe-review";
+import { FACT_LABELS_AR } from "@/lib/planning/open-items";
+import { PeLeaveGuard, PeSaveIssues } from "./pe-save-guard";
+import { PeSectionEditor } from "./pe-section-editor";
 import { DeleteDialog } from "./pe-events-list";
 import { newClientId, PeDialog, PeSaveStatus } from "./pe-primitives";
 
 /* Event Plan (EP1): the structured plan, editable independently from the
-   conversation. Fields save on blur (and plan sections after a pause), each
-   save confirmed by the database before "Saved" shows. A fact picked up from
-   the chat is marked, with a one-click Confirm that makes it the partner's
-   own (after which the assistant can only propose changes to it). */
+   conversation. Every edit goes into the shared save queue as it is typed and
+   is saved a moment later, together with any others (F2). A fact picked up
+   from the chat is marked, with a one-click Confirm that makes it the
+   partner's own (after which the assistant can only propose changes). */
 
 type FieldDef = { key: FactKey; type: "text" | "longtext" | "number" | "date" | "time"; wide?: boolean };
 
@@ -40,6 +44,7 @@ export function PePlanEditor({ initial }: { initial: EventBundle }) {
       <div className="pw-container">
         <Link href={`/my-events/${initial.event.id}`} className="pe-back"><ArrowLeft size={16} aria-hidden="true" /> Back to conversation</Link>
         <WorkspaceProvider initial={initial} ai={{ available: false, reason: "disabled" }}>
+          <PeLeaveGuard />
           <PePlanView onDeleted={() => router.push("/my-events")} />
         </WorkspaceProvider>
       </div>
@@ -47,9 +52,9 @@ export function PePlanEditor({ initial }: { initial: EventBundle }) {
   );
 }
 
-const DETAIL_GROUPS: { title: string; fields: FieldDef[] }[] = [
+const DETAIL_GROUPS: { title: string; titleAr: string; fields: FieldDef[] }[] = [
   {
-    title: "Event overview",
+    title: "Event overview", titleAr: "نظرة عامة",
     fields: [
       { key: "title", type: "text", wide: true },
       { key: "category", type: "text" },
@@ -58,7 +63,7 @@ const DETAIL_GROUPS: { title: string; fields: FieldDef[] }[] = [
     ],
   },
   {
-    title: "Audience",
+    title: "Audience", titleAr: "الجمهور",
     fields: [
       { key: "audience", type: "longtext", wide: true },
       { key: "expected_attendance", type: "number" },
@@ -67,7 +72,7 @@ const DETAIL_GROUPS: { title: string; fields: FieldDef[] }[] = [
     ],
   },
   {
-    title: "Date and location",
+    title: "Date and location", titleAr: "التاريخ والمكان",
     fields: [
       { key: "event_date", type: "date" },
       { key: "start_time", type: "time" },
@@ -100,6 +105,7 @@ const PROP: Record<FactKey, keyof PlanningEvent> = {
 
 export function PePlanView({ onDeleted }: { onDeleted: () => void }) {
   const { event, tasks, saveState } = useWorkspace();
+  const arabic = eventIsArabic(event);
   const { showToast } = usePwToast();
   const [deleting, setDeleting] = React.useState(false);
 
@@ -132,7 +138,6 @@ export function PePlanView({ onDeleted }: { onDeleted: () => void }) {
           <p className="pe-muted pe-small">Edit anything here — it&apos;s your plan. Empty sections stay marked as not decided.</p>
         </div>
         <div className="pe-plan-actions">
-          <PeSaveStatus state={saveState} compact />
           <button type="button" className="pe-btn pe-btn--secondary pe-btn--small" onClick={() => void copyPlan()}>
             <Copy size={14} aria-hidden="true" /> Copy
           </button>
@@ -145,32 +150,34 @@ export function PePlanView({ onDeleted }: { onDeleted: () => void }) {
         </div>
       </div>
 
-      <div className="pe-plan-narrow-only">
-        <ProposalList />
+      <div className={`pe-save-bar${saveState.status === "idle" ? " is-idle" : ""}`}>
+        <PeSaveStatus state={saveState} />
       </div>
+      <PeSaveIssues />
+      <PeReviewCard />
 
       {DETAIL_GROUPS.map((group) => (
-        <fieldset key={group.title} className="pe-card">
-          <legend className="pe-card-title">{group.title}</legend>
+        <fieldset key={group.title} className="pe-card" dir={arabic ? "rtl" : undefined}>
+          <legend className="pe-card-title">{arabic ? group.titleAr : group.title}</legend>
           <div className="pe-field-grid">
             {group.fields.map((f) => (
-              <FactField key={f.key} def={f} />
+              f.key === "expected_attendance" ? <ManualAttendanceField key={f.key} /> : <FactField key={f.key} def={f} />
             ))}
             {group.title === "Event overview" && <StageField />}
           </div>
         </fieldset>
       ))}
 
-      <fieldset className="pe-card">
-        <legend className="pe-card-title">Budget</legend>
+      <fieldset className="pe-card" dir={arabic ? "rtl" : undefined}>
+        <legend className="pe-card-title">{arabic ? "الميزانية" : "Budget"}</legend>
         <div className="pe-field-grid">
           <BudgetField />
           <PlanSectionField section="budget_breakdown" wide />
         </div>
       </fieldset>
 
-      <fieldset className="pe-card">
-        <legend className="pe-card-title">Plan sections</legend>
+      <fieldset className="pe-card" dir={arabic ? "rtl" : undefined}>
+        <legend className="pe-card-title">{arabic ? "أقسام الخطة" : "Plan sections"}</legend>
         <div className="pe-field-grid">
           {PLAN_SECTION_KEYS.filter((k) => k !== "budget_breakdown").map((k) => (
             <PlanSectionField key={k} section={k} wide />
@@ -198,6 +205,51 @@ export function PePlanView({ onDeleted }: { onDeleted: () => void }) {
   );
 }
 
+function ManualAttendanceField() {
+  const { event, tasks, queue, applyBundle, reload } = useWorkspace();
+  const arabic = eventIsArabic(event);
+  const t = (en: string, ar: string) => arabic ? ar : en;
+  const [value, setValue] = React.useState(event.expectedAttendance?.toString() ?? "");
+  const [open, setOpen] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const [revisions, setRevisions] = React.useState<Record<string, string>>({});
+  React.useEffect(() => { if (!open) setValue(event.expectedAttendance?.toString() ?? ""); }, [event.expectedAttendance, open]);
+  const next = value.trim() === "" ? null : Number(value);
+  const valid = next === null || (Number.isInteger(next) && next >= 1 && next <= 100000);
+  const affected = tasks.filter((task) => task.status === "todo" && event.expectedAttendance !== null &&
+    (attendanceMentions(task.title).some((m) => m.value === event.expectedAttendance) || new RegExp(`(?<![0-9])${event.expectedAttendance}(?![0-9])`).test(task.title) || /tables?|seating|chairs?|طاول|مقاعد|جلوس/iu.test(task.title)));
+  async function confirm() {
+    if (!valid) return;
+    setBusy(true); setError(null);
+    try {
+      if (!(await queue.flush())) { setError(t("Finish saving your other changes first.", "احفظوا التغييرات الأخرى أولاً.")); return; }
+      const current = queue.current();
+      if (current.version !== event.version) { await reload(); setError(t("The plan changed. Review it again.", "تغيّرت الخطة. راجعوها مجدداً.")); return; }
+      const patch = reconciledFieldPatch(current, { expected_attendance: next }, newClientId);
+      const taskRevisions = affected.flatMap((task) => revisions[task.id]?.trim() && revisions[task.id].trim() !== task.title
+        ? [{ id: task.id, old_title: task.title, new_title: revisions[task.id].trim(), status: "todo" as const }] : []);
+      const result = await applyReviewAction({ eventId: current.id, expectedVersion: current.version, patch,
+        acceptDrafts: [], dismissDrafts: [], acceptTasks: [], dismissTasks: [], taskRevisions });
+      if (!result.ok) { setError(result.code === "conflict" ? t("The plan or a task changed. Reload and review again.", "تغيّرت الخطة أو إحدى المهام. أعيدوا التحميل وراجعوا مجدداً.") : result.error); return; }
+      applyBundle(result.data); setOpen(false);
+    } catch { setError(t("Could not save. Nothing was changed; try again.", "تعذّر الحفظ. لم يتغيّر شيء؛ حاولوا مجدداً.")); }
+    finally { setBusy(false); }
+  }
+  return <div className="pw-field pe-field">
+    <label htmlFor="pe-f-expected_attendance">{arabic ? FACT_LABELS_AR.expected_attendance : FACT_LABELS.expected_attendance}</label>
+    <input id="pe-f-expected_attendance" className="pe-input" type="number" min={1} max={100000} value={value} onChange={(e) => setValue(e.target.value)} />
+    <button type="button" className="pe-link-button" disabled={!valid || next === event.expectedAttendance} onClick={() => { setRevisions({}); setError(null); setOpen(true); }}>{t("Review attendance change", "مراجعة تغيير الحضور")}</button>
+    <PeDialog open={open} onClose={() => { if (!busy) setOpen(false); }} title={t("Review attendance change", "مراجعة تغيير الحضور")}>
+      <p>{event.expectedAttendance ?? "—"} → {next ?? "—"}</p>
+      <p>{t("Review any affected open tasks. Edit a task to approve its revision; leave it unchanged to decline. Seating arrangements need their own review.", "راجعوا المهام المفتوحة المتأثرة. عدّلوا المهمة لاعتماد التغيير أو اتركوها كما هي لرفضه. تحتاج ترتيبات الجلوس إلى مراجعة مستقلة.")}</p>
+      {affected.map((task) => <label key={task.id} className="pe-review-change"><span dir="auto">{task.title}</span><input className="pe-input" aria-label={t("Revised task", "المهمة المعدّلة")} maxLength={300} value={revisions[task.id] ?? task.title} onChange={(e) => setRevisions((old) => ({ ...old, [task.id]: e.target.value }))} /></label>)}
+      {error && <p role="alert">{error}</p>}
+      <div className="pe-dialog-actions"><button type="button" disabled={busy} onClick={() => setOpen(false)}>{t("Cancel", "إلغاء")}</button><button type="button" disabled={busy || !valid} onClick={() => void confirm()}>{t("Save attendance and revisions", "حفظ الحضور وتعديلات المهام")}</button></div>
+    </PeDialog>
+  </div>;
+}
+
 function AcceptedResourcesCard() {
   const { event, applyBundle } = useWorkspace();
   const { showToast } = usePwToast();
@@ -219,96 +271,80 @@ function AcceptedResourcesCard() {
 
 function SourceTag({ field }: { field: FactKey }) {
   const { event, save } = useWorkspace();
+  const arabic = eventIsArabic(event);
   const source = event.fieldSources[field];
   const value = event[PROP[field]];
   if (source !== "conversation" || value === null || value === undefined) return null;
   return (
     <span className="pe-source">
-      <span className="pe-tag">from chat</span>
+      <span className="pe-tag">{arabic ? "من المحادثة" : "from chat"}</span>
       <button
         type="button"
         className="pe-link-button"
         onClick={() => void save({ [field]: value } as EventPatch)}
-        aria-label={`Confirm ${FACT_LABELS[field].toLowerCase()}`}
+        aria-label={arabic ? `تأكيد ${FACT_LABELS_AR[field]}` : `Confirm ${FACT_LABELS[field].toLowerCase()}`}
       >
-        <Check size={13} aria-hidden="true" /> Confirm
+        <Check size={13} aria-hidden="true" /> {arabic ? "تأكيد" : "Confirm"}
       </button>
     </span>
   );
 }
 
 function FactField({ def }: { def: FieldDef }) {
-  const { event, save } = useWorkspace();
-  const saved = event[PROP[def.key]];
-  const savedStr = saved === null || saved === undefined ? "" : String(saved);
-  const [draft, setDraft, dirty, clean] = useDraft(savedStr);
+  const arabic = eventIsArabic(useWorkspace().event);
+  const field = useField(def.key);
   const id = `pe-f-${def.key}`;
-
-  async function commit() {
-    if (!dirty) return;
-    const v = draft.trim();
-    if (v === savedStr.trim()) return clean();
-    if (def.key === "title" && !v) {
-      setDraft(savedStr);
-      return clean();
-    }
-    let value: string | number | null = v === "" ? null : v;
-    if (def.type === "number" && v !== "") {
-      const n = Number(v);
-      if (!Number.isInteger(n) || n < 1 || n > 100000) return;
-      value = n;
-    }
-    const ok = await save({ [def.key]: value } as EventPatch);
-    if (ok) clean();
-  }
-
   const common = {
     id,
-    value: draft,
-    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setDraft(e.target.value),
-    onBlur: () => void commit(),
+    value: field.value,
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => field.set(e.target.value),
+    onBlur: field.commit,
     className: "pe-input",
+    "aria-invalid": field.error ? true : undefined,
+    "aria-describedby": field.error ? `${id}-error` : undefined,
   };
 
   return (
     <div className={`pw-field pe-field${def.wide ? " pw-field--full" : ""}`}>
       <span className="pe-field-label">
-        <label htmlFor={id}>{FACT_LABELS[def.key]}</label>
+        <label htmlFor={id}>{(arabic ? FACT_LABELS_AR : FACT_LABELS)[def.key]}</label>
         <SourceTag field={def.key} />
       </span>
       {def.type === "longtext" ? (
-        <textarea {...common} dir="auto" rows={3} maxLength={2000} placeholder="Not decided yet" />
+        <textarea {...common} dir="auto" rows={3} maxLength={LONG_LIMIT[def.key] ?? 1500} placeholder={arabic ? "لم يُحدد بعد" : "Not decided yet"} />
       ) : (
         <input
           {...common}
           dir={def.type === "text" ? "auto" : undefined}
           type={def.type === "number" ? "number" : def.type}
           inputMode={def.type === "number" ? "numeric" : undefined}
-          maxLength={def.type === "text" ? (def.key === "title" ? 120 : 300) : undefined}
-          placeholder={def.type === "text" ? "Not decided yet" : undefined}
+          maxLength={def.type === "text" ? TEXT_LIMIT[def.key] ?? 300 : undefined}
+          placeholder={def.type === "text" ? (arabic ? "لم يُحدد بعد" : "Not decided yet") : undefined}
           onKeyDown={(e) => {
             if (e.key === "Enter") (e.target as HTMLInputElement).blur();
           }}
         />
       )}
+      {field.error && <p id={`${id}-error`} className="pe-field-error" role="alert">{field.error}</p>}
     </div>
   );
 }
 
+/* What the database accepts, so a long answer is never refused on save. */
+const LONG_LIMIT: Partial<Record<FactKey, number>> = { description: 2000, accessibility: 1000 };
+const TEXT_LIMIT: Partial<Record<FactKey, number>> = { title: 120, category: 80, timezone: 64, languages: 200 };
+
 function StageField() {
-  const { event, save, setEvent, reload } = useWorkspace();
+  const field = useField("current_stage");
   return (
     <div className="pw-field pe-field">
       <label htmlFor="pe-f-stage">Current stage</label>
       <select
         id="pe-f-stage"
         className="pe-input"
-        value={event.currentStage}
-        onChange={async (e) => {
-          const stage = e.target.value as StageKey;
-          setEvent({ ...event, currentStage: stage });
-          if (!(await save({ current_stage: stage }))) await reload();
-        }}
+        value={field.value}
+        onChange={(e) => field.set(e.target.value)}
+        onBlur={field.commit}
       >
         {STAGES.map((s) => (
           <option key={s.key} value={s.key}>
@@ -321,24 +357,15 @@ function StageField() {
 }
 
 function BudgetField() {
-  const { event, save } = useWorkspace();
+  const { event } = useWorkspace();
+  const amount = useField("budget_amount");
+  const currency = useField("currency");
   const perAttendee = budgetPerAttendee(event.budgetAmount, event.expectedAttendance);
-  const savedAmount = event.budgetAmount === null ? "" : String(event.budgetAmount);
-  const [amount, setAmount, dirty, clean] = useDraft(savedAmount);
-
-  async function commitAmount() {
-    if (!dirty) return;
-    if (amount.trim() === savedAmount) return clean();
-    const n = amount.trim() === "" ? null : Number(amount);
-    if (n !== null && (!Number.isFinite(n) || n < 0)) return;
-    const patch: EventPatch = { budget_amount: n };
-    if (await save(patch)) clean();
-  }
 
   return (
     <div className="pw-field pe-field">
       <span className="pe-field-label">
-        <label htmlFor="pe-f-budget">{FACT_LABELS.budget_amount}</label>
+        <label htmlFor="pe-f-budget">{(eventIsArabic(event) ? FACT_LABELS_AR : FACT_LABELS).budget_amount}</label>
         <SourceTag field="budget_amount" />
       </span>
       <div className="pe-money">
@@ -349,10 +376,11 @@ function BudgetField() {
           inputMode="decimal"
           min={0}
           step="0.01"
-          value={amount}
+          value={amount.value}
           placeholder="Not decided yet"
-          onChange={(e) => setAmount(e.target.value)}
-          onBlur={() => void commitAmount()}
+          aria-invalid={amount.error ? true : undefined}
+          onChange={(e) => amount.set(e.target.value)}
+          onBlur={amount.commit}
         />
         <label className="pw-sr-only" htmlFor="pe-f-currency">
           Currency
@@ -360,67 +388,39 @@ function BudgetField() {
         <select
           id="pe-f-currency"
           className="pe-input pe-input--short"
-          value={event.currency ?? ""}
-          onChange={(e) => void save({ currency: e.target.value || null })}
+          value={currency.value}
+          onChange={(e) => currency.set(e.target.value)}
+          onBlur={currency.commit}
         >
           <option value="">—</option>
-          {[...new Set([...(event.currency ? [event.currency] : []), ...COMMON_CURRENCIES])].map((c) => (
+          {[...new Set([...(currency.value ? [currency.value] : []), ...COMMON_CURRENCIES])].map((c) => (
             <option key={c} value={c}>
               {c}
             </option>
           ))}
         </select>
       </div>
-      {perAttendee !== null && event.currency && <p>Total budget per attendee: {formatMoney(perAttendee, event.currency)}.</p>}
+      {perAttendee !== null && event.currency && <p className="pe-muted pe-small">{formatMoney(perAttendee, event.currency)} per attendee, for {event.expectedAttendance} guests.</p>}
+      {amount.error && <p className="pe-field-error" role="alert">{amount.error}</p>}
     </div>
   );
 }
 
 function PlanSectionField({ section, wide }: { section: PlanSectionKey; wide?: boolean }) {
-  const { event, save } = useWorkspace();
-  const saved = event.plan[section] ?? "";
-  const [draft, setDraft, dirty, clean] = useDraft(saved);
-  const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { event, queue } = useWorkspace();
+  const field = useField(`plan.${section}`);
   const id = `pe-s-${section}`;
-  const budget = section === "budget_breakdown" ? analyseBudget(draft, event.currency, event.budgetAmount) : null;
-
-  const commit = React.useCallback(
-    async (text: string) => {
-      if (timer.current) clearTimeout(timer.current);
-      if (text === saved) return clean();
-      const ok = await save({ plan: { [section]: text.trim() === "" ? null : text } });
-      if (ok) clean();
-    },
-    [clean, save, saved, section],
-  );
-
-  React.useEffect(() => () => {
-    if (timer.current) clearTimeout(timer.current);
-  }, []);
-
+  const arabic = eventIsArabic(event);
+  const label = (arabic ? SECTION_LABELS_AR : PLAN_SECTION_LABELS)[section];
+  // Totals follow the numbers on screen, saved or not.
+  const number = (path: string, saved: number | null) => (queue.has(path) ? Number(queue.value(path)) || null : saved);
+  const shown = { ...event, budgetAmount: number("budget_amount", event.budgetAmount), currency: String(queue.value("currency") ?? "") || null,
+    startTime: String(queue.value("start_time") ?? "") || null, endTime: String(queue.value("end_time") ?? "") || null };
   return (
     <div className={`pw-field pe-field${wide ? " pw-field--full" : ""}`}>
-      <label htmlFor={id}>{PLAN_SECTION_LABELS[section]}</label>
-      <textarea
-        id={id}
-        className="pe-input"
-        dir="auto"
-        rows={4}
-        maxLength={6000}
-        value={draft}
-        placeholder="Not decided yet"
-        onChange={(e) => {
-          const v = e.target.value;
-          setDraft(v);
-          if (timer.current) clearTimeout(timer.current);
-          timer.current = setTimeout(() => void commit(v), 1500);
-        }}
-        onBlur={() => {
-          if (dirty) void commit(draft);
-        }}
-      />
-      {(section === "event_day" || (section === "programme" && !event.plan.event_day?.trim())) && scheduleWarning(analyseSchedule(draft, event.startTime, event.endTime)) && <p role="status">{scheduleWarning(analyseSchedule(draft, event.startTime, event.endTime))}</p>}
-      {budget && <p role="status">Total listed costs: {formatMoney(budget.total, event.currency)}{budget.estimated ? " (includes estimates)" : ""}. {budget.remaining !== null ? `Remaining balance: ${formatMoney(budget.remaining, event.currency)}. ` : ""}Unknown costs are not included.</p>}
+      <label htmlFor={id}>{label}</label>
+      <PeSectionEditor id={id} label={label} section={section} value={field.value} event={shown} arabic={arabic} onChange={field.set} onBlur={field.commit} />
+      {field.error && <p className="pe-field-error" role="alert">{field.error}</p>}
     </div>
   );
 }
@@ -471,7 +471,7 @@ function DecisionsCard() {
                     update(event.decisions.map((x) => (x.id === d.id ? { ...x, status: "confirmed" } : x)))
                   }
                 >
-                  <Check size={13} aria-hidden="true" /> Confirm
+                  <Check size={13} aria-hidden="true" /> {eventIsArabic(event) ? "تأكيد" : "Confirm"}
                 </button>
               )}
               {d.status === "confirmed" && decisionHistory !== null && <button type="button" className="pe-link-button" onClick={() => { setTransition(d); setReplacement(""); setAttendance(""); setTransitionVersion(event.version); }}>Change or withdraw</button>}

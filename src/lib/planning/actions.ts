@@ -1,12 +1,14 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { AI_CONSENT_VERSION } from "./ai/config";
 import { findQuestion, parseGuidedAnswer } from "./guided";
 import { getPlanningSession, isUuid, loadEventBundle } from "./queries";
 import { createServiceClient } from "@/lib/supabase/service";
 import { selectCatalogueIds } from "./catalogue";
+import { isVersionConflict, SAVE_TIMEOUT_MS } from "./version-conflict";
 import { replacesLegacyCatalogueNotes } from "./catalogue-legacy";
 import { PLAN_SECTION_KEYS, STAGE_KEYS } from "./stages";
 import type { ActionErrorCode, ActionResult, EventBundle, EventPatch, PlanningEvent } from "./types";
@@ -40,6 +42,7 @@ function fromPgError(error: { code?: string; hint?: string } | null): { ok: fals
     case "42501":
       return fail("auth", "This event isn't available.");
     case "40001":
+    case "PT409":
       return fail("conflict");
     case "22023":
     case "22P02":
@@ -90,6 +93,7 @@ const decisionSchema = z.object({
   status: z.enum(["confirmed", "suggested"]),
   subject: z.literal("attendance").optional(),
   value: z.number().int().min(1).max(100000).optional(),
+  replaces: z.string().min(1).max(40).optional(),
 }).refine((d) => (d.subject === "attendance") === (d.value !== undefined), "invalid structured decision");
 
 const patchSchema = z
@@ -200,6 +204,14 @@ export async function createEventAction(input: z.input<typeof createSchema>): Pr
 
 /* ---- update ------------------------------------------------------------- */
 
+/* The saved version, compared before writing (see version-conflict.ts). The
+   database still decides; an unreadable row is left for it to refuse. */
+async function movedOn(supabase: SupabaseClient, eventId: string, expected: number | null): Promise<boolean> {
+  if (expected === null) return false;
+  const { data } = await supabase.from("planning_events").select("version").eq("id", eventId).maybeSingle();
+  return typeof data?.version === "number" && data.version !== expected;
+}
+
 export async function updateEventAction(
   eventId: string,
   expectedVersion: number | null,
@@ -214,11 +226,12 @@ export async function updateEventAction(
   if ("error" in auth) return auth.error;
   const { supabase, userId } = auth.s;
 
+  if (await movedOn(supabase, eventId, expectedVersion)) return fail("conflict");
   const { data, error } = await supabase.rpc("planning_update_event", {
     p_event_id: eventId,
     p_expected_version: expectedVersion,
     p_patch: normalisePatch(parsed.data as EventPatch),
-  });
+  }).abortSignal(AbortSignal.timeout(SAVE_TIMEOUT_MS));
   // On "conflict" the client calls reloadEventAction and reconciles.
   if (error) return fromPgError(error);
   const row = (Array.isArray(data) ? data[0] : data) as { version: number } | undefined;
@@ -258,6 +271,7 @@ export async function removeCatalogueAction(eventId: string, expectedVersion: nu
   const auth = await session();
   if ("error" in auth) return auth.error;
   const { supabase, userId } = auth.s;
+  if (await movedOn(supabase, eventId, expectedVersion)) return fail("conflict");
   const { error } = await supabase.rpc("planning_remove_resource", { p_event_id: eventId, p_version: expectedVersion, p_resource_id: resourceId });
   if (error) return fromPgError(error);
   const bundle = await loadEventBundle(supabase, userId, eventId);
@@ -303,6 +317,91 @@ export async function resolvePendingDraftAction(eventId: string, draftId: string
   return { ok: true, data: bundle };
 }
 
+/* The database does not have a function from a migration that has not been
+   applied yet. */
+const isMissing = (error: { code?: string } | null) => error?.code === "PGRST202" || error?.code === "42883";
+
+const reviewSchema = z.object({
+  eventId: uuid,
+  expectedVersion: z.number().int().min(1),
+  patch: patchSchema,
+  acceptDrafts: z.array(uuid).max(20),
+  dismissDrafts: z.array(uuid).max(20),
+  acceptTasks: z.array(uuid).max(60),
+  dismissTasks: z.array(uuid).max(60),
+  taskRevisions: z.array(z.object({ id: uuid, old_title: z.string().min(1).max(300), new_title: z.string().trim().min(1).max(300), status: z.literal("todo") })).max(100).default([]),
+}).strict();
+
+const ATTENDED: Partial<Record<keyof EventPatch, keyof PlanningEvent>> = {
+  expected_attendance: "expectedAttendance", budget_amount: "budgetAmount", currency: "currency", event_date: "eventDate",
+  start_time: "startTime", end_time: "endTime", venue: "venue", location: "location",
+};
+
+/* A second tap, or a retry after a lost answer, finds the work already done. */
+function reviewAlreadySaved(bundle: EventBundle, input: z.infer<typeof reviewSchema>): boolean {
+  const { event, tasks, pendingDrafts } = bundle;
+  const drafts = new Set([...input.acceptDrafts, ...input.dismissDrafts]);
+  if (!pendingDrafts || pendingDrafts.some((d) => drafts.has(d.id))) return false;
+  if (tasks.some((t) => t.status === "suggested" && (input.acceptTasks.includes(t.id) || input.dismissTasks.includes(t.id)))) return false;
+  if (input.taskRevisions.some((r) => !tasks.some((t) => t.id === r.id && t.status === "todo" && t.title === r.new_title))) return false;
+  for (const [key, prop] of Object.entries(ATTENDED)) {
+    const wanted = (input.patch as Record<string, unknown>)[key];
+    if (wanted !== undefined && wanted !== event[prop!]) return false;
+  }
+  if (Object.entries(input.patch.plan ?? {}).some(([k, v]) => (event.plan[k as keyof PlanningEvent["plan"]] ?? "").trim() !== (v ?? "").trim())) return false;
+  const texts = new Set(event.decisions.filter((d) => d.status === "confirmed").map((d) => d.text));
+  if ((input.patch.decisions ?? []).some((d) => d.status === "confirmed" && !texts.has(d.text))) return false;
+  if (input.patch.proposals && event.proposals.length > input.patch.proposals.length) return false;
+  return true;
+}
+
+/* Saves one review: details, sections, decisions, drafts and tasks together.
+   Migration 0049 is required so draft validation and saving are atomic. */
+export async function applyReviewAction(input: z.input<typeof reviewSchema>): Promise<ActionResult<EventBundle>> {
+  const parsed = reviewSchema.safeParse(input);
+  if (!parsed.success) return fail("invalid");
+  const auth = await session();
+  if ("error" in auth) return auth.error;
+  const { supabase, userId } = auth.s;
+  const d = parsed.data;
+  const current = await loadEventBundle(supabase, userId, d.eventId, 0, true);
+  if (!current) return fail("auth", "This event isn't available.");
+  if (d.patch.plan && replacesLegacyCatalogueNotes(current.event.plan.programme, d.patch.plan.programme)) {
+    return fail("invalid", "Older library notes are embedded in the programme. Review and reconcile them manually before replacing it.");
+  }
+  const patch = normalisePatch(d.patch as EventPatch);
+  const finish = async (): Promise<ActionResult<EventBundle>> => {
+    const bundle = await loadEventBundle(supabase, userId, d.eventId, 0, true);
+    if (!bundle) return fail("unknown", "Your changes were saved, but the plan couldn't be reloaded. Refresh the page.");
+    revalidateLists(d.eventId);
+    return { ok: true, data: bundle };
+  };
+
+  if (current.event.version !== d.expectedVersion) return reviewAlreadySaved(current, d) ? finish() : fail("conflict");
+  const applied = await supabase.rpc(d.taskRevisions.length ? "planning_apply_review_with_task_revisions" : "planning_apply_review", {
+    p_event_id: d.eventId, p_expected_version: d.expectedVersion, p_patch: patch,
+    p_accept_drafts: d.acceptDrafts, p_dismiss_drafts: d.dismissDrafts, p_accept_tasks: d.acceptTasks, p_dismiss_tasks: d.dismissTasks,
+    ...(d.taskRevisions.length ? { p_task_revisions: d.taskRevisions } : {}),
+  }).abortSignal(AbortSignal.timeout(SAVE_TIMEOUT_MS));
+  if (!applied.error) return finish();
+  if (isVersionConflict(applied.error) && reviewAlreadySaved(current, d)) return finish();
+  // A non-atomic fallback could save stale draft text before validating the
+  // stored baseline. Keep the review pending until the migration is present.
+  if (isMissing(applied.error)) return fail("unknown", "Review saving is temporarily unavailable. Your suggestions are still waiting.");
+  return fromPgError(applied.error);
+}
+
+/* Library matches or an update notice the organiser has dealt with. */
+export async function dismissReplyExtrasAction(messageId: string, what: "matches" | "notice"): Promise<ActionResult> {
+  if (!isUuid(messageId) || (what !== "matches" && what !== "notice")) return fail("invalid");
+  const auth = await session();
+  if ("error" in auth) return auth.error;
+  const { error } = await auth.s.supabase.rpc("planning_dismiss_reply_extras", { p_message_id: messageId, p_what: what });
+  // Nothing was stored for this reply, so nothing can come back.
+  if (error && !isMissing(error) && error.code !== "42501") return fromPgError(error);
+  return { ok: true, data: null };
+}
+
 export async function transitionDecisionAction(eventId: string, expectedVersion: number, decisionId: string, replacement: string | null, attendance: number | null): Promise<ActionResult<EventBundle>> {
   if (!isUuid(eventId) || !Number.isInteger(expectedVersion) || expectedVersion < 1 || typeof decisionId !== "string" || decisionId.length < 1 || decisionId.length > 40 ||
     (replacement !== null && (typeof replacement !== "string" || !replacement.trim() || replacement.trim().length > 500)) ||
@@ -310,6 +409,7 @@ export async function transitionDecisionAction(eventId: string, expectedVersion:
   const auth = await session();
   if ("error" in auth) return auth.error;
   const { supabase, userId } = auth.s;
+  if (await movedOn(supabase, eventId, expectedVersion)) return fail("conflict");
   const { error } = await supabase.rpc("planning_transition_decision", { p_event_id: eventId, p_expected_version: expectedVersion, p_decision_id: decisionId, p_replacement: replacement?.trim() ?? null, p_attendance: attendance });
   if (error) return fromPgError(error);
   const bundle = await loadEventBundle(supabase, userId, eventId);
@@ -440,6 +540,7 @@ export async function saveGuidedAnswerAction(
   });
   if (!answer.ok) return fail("invalid", answer.error);
 
+  if (current && d.expectedVersion && current.event.version !== d.expectedVersion) return fail("conflict");
   const { data, error } = await supabase.rpc("planning_save_guided_answer", {
     p_event_id: d.eventId,
     p_expected_version: d.expectedVersion ?? current?.event.version ?? null,

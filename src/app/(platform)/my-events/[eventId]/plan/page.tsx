@@ -31,5 +31,5 @@ export default async function EventPlanPrintPage({ params, searchParams }: Props
   if (!bundle) notFound();
 
   if ((await searchParams).edit === "1") return <PePlanEditor initial={bundle} />;
-  return <PePlanDocument event={bundle.event} tasks={bundle.tasks} />;
+  return <PePlanDocument event={bundle.event} tasks={bundle.tasks} drafts={bundle.pendingDrafts} />;
 }
