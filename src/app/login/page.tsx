@@ -38,7 +38,7 @@ export default async function LoginPage({
   }
 
   return (
-    <section className="auth-section">
+    <section className="auth-section auth-login">
       <div className="ph-container auth-inner">
         <Reveal className="auth-card has-art">
           <div className="auth-card-main">

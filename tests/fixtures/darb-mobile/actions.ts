@@ -19,6 +19,8 @@ export async function updateEventAction(_id: string, version: number, patch: Eve
   if (version !== bundle.event.version) return { ok: false, code: "conflict", error: "This event changed. Please review it again." };
   if (patch.plan) bundle.event.plan = { ...bundle.event.plan, ...patch.plan } as PlanningEvent["plan"];
   if (patch.title) bundle.event.title = patch.title;
+  if (patch.expected_attendance !== undefined) bundle.event.expectedAttendance = patch.expected_attendance;
+  if (patch.decisions) bundle.event.decisions = patch.decisions;
   if (patch.proposals) bundle.event.proposals = patch.proposals;
   bundle.event.version += 1; write(bundle);
   return { ok: true, data: { version: bundle.event.version, bundle } };
@@ -48,12 +50,14 @@ export async function saveGuidedAnswerAction() { return { ok: false, code: "unkn
 export async function removeCatalogueAction() { return { ok: false, code: "unknown", error: "Not simulated." }; }
 export async function transitionDecisionAction() { return { ok: false, code: "unknown", error: "0047 is not simulated." }; }
 /* Saves or dismisses one review, as the 0049 transaction does. */
-export async function applyReviewAction(input: { expectedVersion: number; patch: EventPatch; acceptDrafts: string[]; dismissDrafts: string[] }) {
+export async function applyReviewAction(input: { expectedVersion: number; patch: EventPatch; acceptDrafts: string[]; dismissDrafts: string[]; taskRevisions?: { id: string; old_title: string; new_title: string; status: "todo" }[] }) {
   const bundle = read();
   if (input.expectedVersion !== bundle.event.version) return { ok: false, code: "conflict", error: "The event changed. Please request an updated suggestion." };
+  if (input.taskRevisions?.some((r) => !bundle.tasks.some((t) => t.id === r.id && t.title === r.old_title && t.status === r.status))) return { ok: false, code: "conflict", error: "The task changed." };
   const saved = Object.keys(input.patch).length ? await updateEventAction(id, input.expectedVersion, input.patch) : null;
   if (saved && !saved.ok) return saved;
   const next = read();
+  for (const r of input.taskRevisions ?? []) next.tasks = next.tasks.map((task) => task.id === r.id ? { ...task, title: r.new_title } : task);
   const done = new Set([...input.acceptDrafts, ...input.dismissDrafts]);
   next.pendingDrafts = next.pendingDrafts?.filter((d) => !done.has(d.id));
   write(next);

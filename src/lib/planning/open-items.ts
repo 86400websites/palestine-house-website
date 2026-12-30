@@ -6,7 +6,7 @@
 
 import { outdatedAttendance } from "./feasibility";
 import { analyseBudget, analyseSchedule } from "./calculations";
-import { formatEventDate, formatMoney } from "./format";
+import { formatEventDate, formatEventType, formatMoney } from "./format";
 import { factIsSet } from "./progress";
 import { sameAsk } from "./similar";
 import { FACT_LABELS, PLAN_SECTION_LABELS, type FactKey, type StageKey } from "./stages";
@@ -32,6 +32,7 @@ export const FACT_LABELS_AR: Record<FactKey, string> = {
 
 export function displayFact(field: FactKey, value: string | number | null, currency: string | null, arabic = false): string | null {
   if (value === null || value === "") return null;
+  if (field === "category") return formatEventType(String(value), arabic);
   if (field === "budget_amount") return formatMoney(Number(value), currency);
   if (field === "event_date") return formatEventDate(String(value), arabic) ?? String(value);
   return String(value);

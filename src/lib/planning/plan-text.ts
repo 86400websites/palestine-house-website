@@ -2,7 +2,7 @@
    .txt download. Built only from saved data; every empty section says
    "Not decided yet" rather than being filled in. Pure. */
 
-import { formatEventDate, formatMoney, formatTimeRange } from "./format";
+import { formatEventDate, formatEventType, formatMoney, formatTimeRange } from "./format";
 import { budgetPerAttendee } from "./calculations";
 import { openItems } from "./open-items";
 import { sectionText } from "./plan-tables";
@@ -37,7 +37,7 @@ export function buildPlanBlocks(
   if (event.titleIsProvisional) text("(Working title — not confirmed yet)");
 
   heading("Event overview");
-  text(`Type of event: ${val(event.category)}`);
+  text(`Type of event: ${val(formatEventType(event.category))}`);
   text(`Description: ${val(event.description)}`);
   text(`Current stage: ${stageOf(event.currentStage).label}`);
 

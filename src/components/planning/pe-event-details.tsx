@@ -12,6 +12,7 @@ import { PeReviewCard } from "./pe-review";
 import { PeSaveIssues } from "./pe-save-guard";
 import { PeDialog } from "./pe-primitives";
 import { useWorkspace } from "./pe-workspace-context";
+import { ManualAttendanceField } from "./pe-manual-attendance";
 
 export function PeEventDetails({ open, onClose, onTasks }: {
   open: boolean;
@@ -98,11 +99,7 @@ export function PeEventDetails({ open, onClose, onTasks }: {
               <input className="pe-input" dir="auto" placeholder="Add a city or area" maxLength={300}
                 value={patch.location ?? event.location ?? ""} onChange={(e) => change("location", e.target.value, event.location ?? "")} />
             </label>
-            <label>Expected attendance
-              <input className="pe-input" type="number" min="1" max="100000" placeholder="Guests"
-                value={patch.expected_attendance === null ? "" : patch.expected_attendance ?? event.expectedAttendance ?? ""}
-                onChange={(e) => change("expected_attendance", e.target.value === "" ? null : Number(e.target.value), event.expectedAttendance)} />
-            </label>
+            <ManualAttendanceField />
             <label>Budget
               <input className="pe-input" type="number" min="0" max="9999999999" step="0.01" placeholder="Amount"
                 value={patch.budget_amount === null ? "" : patch.budget_amount ?? event.budgetAmount ?? ""}

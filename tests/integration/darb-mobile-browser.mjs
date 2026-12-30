@@ -187,4 +187,35 @@ try {
     await page.locator(".pe-review-card .pe-btn").last().waitFor();
     console.log(`PASS: mocked browser flow at ${widths.join(", ")}px; fixture Word download; no external services.`);
   }
+  for (const surface of ["details", "plan"]) {
+    const p = await browser.newPage({ viewport:{ width:1000,height:850 } });
+    await p.route("**/*", (route) => route.request().url().startsWith(base) ? route.continue() : route.abort());
+    await p.goto(`${base}/my-events/00000000-0000-4000-8000-000000000001`);
+    const seed = await page.evaluate(() => JSON.parse(localStorage.getItem("darb-local-browser-fixture")));
+    await p.evaluate((b) => {
+      const key="darb-local-browser-fixture";
+      b.event.expectedAttendance=50; b.event.budgetAmount=1500; b.event.currency="GBP"; b.event.category="supper_club";
+      b.tasks=[{id:"a",title:"Seat 50 guests at five tables",stage:"logistics",status:"todo",source:"user",dueDate:null,completedAt:null},{id:"b",title:"Completed for 50 guests",stage:"logistics",status:"done",source:"user",dueDate:null,completedAt:"2026-12-01"},{id:"c",title:"Book photographer",stage:"logistics",status:"todo",source:"user",dueDate:null,completedAt:null}];
+      localStorage.setItem(key,JSON.stringify(b));
+    }, seed);
+    if (surface === "plan") await p.goto(`${base}/my-events/00000000-0000-4000-8000-000000000001/plan`);
+    else { await p.reload(); await p.getByRole("button",{name:"Event Details"}).click(); }
+    await p.locator("#pe-f-expected_attendance").fill("100");
+    await p.getByRole("button",{name:"Review attendance change"}).click();
+    const review = p.getByRole("dialog",{name:"Review attendance change"});
+    await review.getByLabel("Revised task").fill("Confirm suitable seating for 100 guests");
+    await review.getByRole("button",{name:"Save attendance and revisions"}).click();
+    await review.waitFor({state:"detached"});
+    await p.reload();
+    const saved = await p.evaluate(() => JSON.parse(localStorage.getItem("darb-local-browser-fixture")));
+    assert.equal(saved.event.expectedAttendance,100); assert.equal(saved.event.budgetAmount,1500); assert.equal(saved.event.budgetAmount/saved.event.expectedAttendance,15);
+    if (surface === "plan") {
+      await p.getByText(/£15 per attendee, for 100 guests/).waitFor();
+      assert.equal(await p.locator("#pe-f-category").inputValue(), "Supper club");
+      assert.equal(saved.event.category, "supper_club");
+    }
+    assert.deepEqual(saved.tasks.map((t) => t.title),["Confirm suitable seating for 100 guests","Completed for 50 guests","Book photographer"]);
+    await p.close();
+    console.log(`PASS: ${surface} attendance review preserves completed and unrelated tasks`);
+  }
 } finally { await browser.close(); await new Promise((resolve) => server.close(resolve)); }

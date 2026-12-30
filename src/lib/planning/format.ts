@@ -2,6 +2,24 @@
    the rest of the site. Every formatter returns null for a missing value so
    the UI can say "Not decided yet" instead of inventing one. */
 
+const EVENT_TYPES: Record<string, [string, string]> = {
+  supper_club: ["Supper club", "نادي العشاء"],
+  cultural_evening: ["Cultural evening", "أمسية ثقافية"],
+  community_dinner: ["Community dinner", "عشاء مجتمعي"],
+  film_screening: ["Film screening", "عرض فيلم"],
+  music_night: ["Music night", "أمسية موسيقية"],
+  workshop: ["Workshop", "ورشة عمل"],
+  exhibition: ["Exhibition", "معرض"],
+  talk: ["Talk", "محاضرة"],
+};
+
+export function formatEventType(value: string | null, arabic = false): string | null {
+  if (!value) return null;
+  const known = EVENT_TYPES[value];
+  if (known) return known[arabic ? 1 : 0];
+  return /^[a-z]+(?:_[a-z]+)+$/.test(value) ? value.replaceAll("_", " ").replace(/^\p{L}/u, (letter) => letter.toUpperCase()) : value;
+}
+
 export function formatEventDate(date: string | null, arabic = false): string | null {
   if (!date) return null;
   const d = new Date(`${date}T12:00:00Z`);

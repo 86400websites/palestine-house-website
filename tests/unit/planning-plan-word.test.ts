@@ -10,6 +10,19 @@ import { reviewItems } from "../../src/lib/planning/review";
 import { computeProgress } from "../../src/lib/planning/progress";
 import { makeEvent, task } from "./planning-fixtures";
 
+test("event type labels are localised in Word and printable content without changing the stored value", async () => {
+  const event = makeEvent({ category: "supper_club" });
+  for (const [language, label] of [["en", "Supper club"], ["ar", "نادي العشاء"]] as const) {
+    const content = buildWordContent(event, [], new Date("2026-12-22"), language);
+    assert.ok(content.summary.some(([, value]) => value === label));
+    const word = await mammoth.extractRawText({ buffer: buildPlanWord(event, [], new Date("2026-12-22"), language) });
+    assert.match(word.value, new RegExp(label));
+    assert.doesNotMatch(word.value, /supper_club/);
+  }
+  assert.equal(event.category, "supper_club");
+  assert.match(buildPlanText(event, []), /Supper club/);
+});
+
 test("accepted catalogue text appears in both Word languages; unsaved suggestions do not", async () => {
   const accepted = "Palestine House Program Library: Olive film (films). Availability and rights to be confirmed.";
   const saved = makeEvent({ plan: { programme: accepted } });

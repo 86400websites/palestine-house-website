@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { PeWorkspace } from "../../../src/components/planning/pe-workspace";
 import { PeEventsList } from "../../../src/components/planning/pe-events-list";
 import { PeStartComposer } from "../../../src/components/planning/pe-start-composer";
+import { PePlanEditor } from "../../../src/components/planning/pe-plan-view";
 import { PwToastProvider } from "../../../src/components/workspace-v2/pw-toast";
 import { read, write } from "./actions";
 
@@ -45,6 +46,7 @@ const bundle = read();
 const arabic = new URLSearchParams(location.search).has("ar");
 const path = location.pathname;
 const view = path === "/my-events/new" ? <PeStartComposer aiAvailable initialPathId={null} arabic={arabic} />
+  : path.endsWith("/plan") ? <PePlanEditor initial={bundle} />
   : path.startsWith("/my-events/") ? <PeWorkspace initial={bundle} ai={{ available: true, consented: true, consentVersion: "fixture" }} initialView="chat" arabic={arabic} />
   : <PeEventsList events={[{ event: bundle.event, percent: 35, openTasks: 0 }]} />;
 createRoot(document.getElementById("root")!).render(<div className="pw-root"><PwToastProvider>{view}</PwToastProvider></div>);

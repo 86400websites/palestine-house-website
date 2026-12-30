@@ -2,7 +2,7 @@
    printed page both draw exactly this, so they cannot disagree. Built from
    saved data only; anything still waiting for approval is named as such. */
 
-import { formatMoney, isRtlText } from "./format";
+import { formatEventType, formatMoney, isRtlText } from "./format";
 import { budgetPerAttendee } from "./calculations";
 import { COLLECTION_LABELS, isSampleResource } from "./catalogue";
 import { displayFact, FACT_LABELS_AR, openItems } from "./open-items";
@@ -92,7 +92,7 @@ export function buildWordContent(event: PlanningEvent, tasks: readonly PlanningT
   // The essentials are always listed, so a gap reads as a gap.
   const tbc = ar ? "يُؤكد لاحقاً" : "To be confirmed";
   const summary = [
-    [t.category, event.category],
+    [t.category, formatEventType(event.category, ar)],
     [t.attendance, event.expectedAttendance === null ? tbc : String(event.expectedAttendance)],
     [t.date, date(event.eventDate) || tbc],
     [t.time, [event.startTime, event.endTime].filter(Boolean).map((time) => time?.slice(0, 5)).join("–") + (event.startTime && event.timezone ? ` (${event.timezone})` : "") || tbc],
